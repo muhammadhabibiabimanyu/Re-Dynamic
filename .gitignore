@@ -1,0 +1,15 @@
+# Your own data: settings (may hold a Discord bot token), assignments, logs
+data/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# PyInstaller output
+bin/
+build/
+*.spec
+
+# Machine-specific shortcut
+*.lnk

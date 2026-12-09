@@ -1,0 +1,13 @@
+PySide6-Essentials
+numpy
+psutil
+PyAudioWPatch
+winrt-runtime
+winrt-Windows.Media.Control
+winrt-Windows.Storage.Streams
+winrt-Windows.Foundation
+winrt-Windows.Foundation.Collections
+websockets
+shazamio
+audioop-lts
+pycaw

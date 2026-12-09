@@ -1,0 +1,277 @@
+"""Settings window (tray icon → Settings…). Every change applies instantly."""
+from __future__ import annotations
+
+from PySide6.QtCore import QRectF, Qt, QVariantAnimation
+from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtWidgets import (QAbstractButton, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel,
+                               QLineEdit, QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget)
+
+from . import theme as T
+
+QSS = """
+QDialog, QWidget#page { background: #121214; }
+QLabel { color: #F5F5F7; }
+QLabel#desc { color: rgba(255,255,255,120); }
+QLabel#section { color: rgba(255,255,255,150); }
+QLabel#value { color: rgba(255,255,255,150); }
+QFrame#card { background: rgba(255,255,255,9); border-radius: 12px; }
+QFrame#sep { background: rgba(255,255,255,14); max-height: 1px; min-height: 1px; border: none; }
+QLineEdit { background: rgba(255,255,255,14); color: #F5F5F7; border: 1px solid rgba(255,255,255,22);
+            border-radius: 7px; padding: 5px 9px; selection-background-color: rgba(255,255,255,70); }
+QLineEdit:focus { border-color: rgba(255,255,255,70); }
+QComboBox { background: rgba(255,255,255,14); color: #F5F5F7; border: 1px solid rgba(255,255,255,22);
+            border-radius: 7px; padding: 5px 10px; min-width: 110px; }
+QComboBox::drop-down { border: none; width: 18px; }
+QComboBox QAbstractItemView { background: #1d1d20; color: #F5F5F7; border: 1px solid rgba(255,255,255,30);
+            selection-background-color: rgba(255,255,255,30); outline: 0; }
+QPushButton { background: rgba(255,255,255,18); color: #F5F5F7; border: none; border-radius: 7px; padding: 6px 14px; }
+QPushButton:hover { background: rgba(255,255,255,30); }
+QSlider::groove:horizontal { height: 4px; background: rgba(255,255,255,30); border-radius: 2px; }
+QSlider::sub-page:horizontal { background: #F5F5F7; border-radius: 2px; }
+QSlider::handle:horizontal { background: #F5F5F7; width: 16px; height: 16px; margin: -6px 0; border-radius: 8px; }
+QScrollArea { border: none; background: transparent; }
+QScrollBar:vertical { width: 8px; background: transparent; margin: 4px 2px; }
+QScrollBar::handle:vertical { background: rgba(255,255,255,45); border-radius: 3px; min-height: 30px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+"""
+
+
+class Toggle(QAbstractButton):
+    """iOS/Windows 11 style switch."""
+
+    def __init__(self, checked: bool, parent=None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setChecked(checked)
+        self.setFixedSize(42, 24)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._pos = 1.0 if checked else 0.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(140)
+        self._anim.valueChanged.connect(self._moved)
+        self.toggled.connect(self._animate)
+
+    def _moved(self, v):
+        self._pos = float(v)
+        self.update()
+
+    def _animate(self, on: bool):
+        self._anim.stop()
+        self._anim.setStartValue(self._pos)
+        self._anim.setEndValue(1.0 if on else 0.0)
+        self._anim.start()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(1, 1, self.width() - 2, self.height() - 2)
+        on = self._pos
+        track = QColor.fromRgbF(0.96 * on + 0.25 * (1 - on), 0.96 * on + 0.25 * (1 - on),
+                                0.97 * on + 0.27 * (1 - on))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(track)
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        d = r.height() - 6
+        x = r.left() + 3 + (r.width() - d - 6) * on
+        p.setBrush(QColor(18, 18, 20) if on > 0.5 else QColor(235, 235, 240))
+        p.drawEllipse(QRectF(x, r.top() + 3, d, d))
+
+
+class SettingsWindow(QDialog):
+    def __init__(self, ui, parent=None):
+        super().__init__(parent)
+        self.ui = ui
+        self.cfg = ui.config
+        self.setWindowTitle("Settings · Personal UI")
+        self.setWindowIcon(T.app_icon())
+        self.setStyleSheet(QSS)
+        self.setFont(T.ui_font(9.5))
+        self.resize(560, 680)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        page = QWidget()
+        page.setObjectName("page")
+        self.lay = QVBoxLayout(page)
+        self.lay.setContentsMargins(22, 18, 22, 22)
+        self.lay.setSpacing(8)
+        scroll.setWidget(page)
+        outer.addWidget(scroll)
+
+        title = QLabel("Settings")
+        title.setFont(T.ui_font(16, QFont.Weight.DemiBold, display=True))
+        self.lay.addWidget(title)
+
+        # ---------------- Island ---------------- #
+        card = self._section("Island")
+        self._toggle(card, "Attach to the top edge", "Sits flush with the screen edge like a notch",
+                     "island_attached")
+        self._toggle(card, "Minimize when not hovered",
+                     "Shrinks to a thin bar until your cursor reaches the top of the screen",
+                     "island_minimize")
+        self._toggle(card, "Show briefly when the song changes",
+                     "Pops out the song name for a few seconds, then minimizes again", "island_peek")
+        self._combo(card, "Open the island", "", "island_open",
+                    [("On hover", "hover"), ("On click", "click")])
+        self._slider(card, "Hover delay", "How long to hover before it opens", "island_hover_ms",
+                     0, 800, 50, lambda v: f"{v} ms")
+        self._toggle(card, "Eyes", "When nothing plays: they follow your cursor and blink",
+                     "island_eyes")
+        self._toggle(card, "Blur behind", "Frosted glass, like the Start menu", "island_blur")
+        self._slider(card, "Opacity", "Lower = more see-through", "island_opacity",
+                     50, 100, 5, lambda v: f"{v}%")
+        self._toggle(card, "24-hour clock", "", "clock_24h")
+        self._toggle(card, "Hide over full-screen apps", "Games, full-screen video and apps",
+                     "hide_in_fullscreen")
+        self._toggle(card, "Show the island", "", "show_island", last=True)
+
+        # ---------------- Weather ---------------- #
+        card = self._section("Weather")
+        city = QLineEdit(self.cfg.get("city", ""))
+        city.setPlaceholderText("Auto-detect")
+        city.setFixedWidth(180)
+        city.editingFinished.connect(lambda: self._set("city", city.text().strip()))
+        self._row(card, "Location", "City name, or leave empty to detect automatically", city)
+        self._combo(card, "Units", "", "temperature_unit",
+                    [("Celsius (°C)", "celsius"), ("Fahrenheit (°F)", "fahrenheit")], last=True)
+
+        # ---------------- Visualizer ---------------- #
+        card = self._section("Visualizer")
+        self._toggle(card, "Show the visualizer", "", "show_visualizer")
+        self._combo(card, "Style", "", "visualizer_style",
+                    [("Rise from the taskbar", "taskbar"), ("Glass widget", "widget"),
+                     ("Both", "both")])
+        self._toggle(card, "Always on top", "Otherwise it only shows on the desktop, behind windows",
+                     "visualizer_on_top")
+        self._toggle(card, "Lock position", "Widget: click-through; turn off to drag it",
+                     "visualizer_locked")
+        self._slider(card, "Number of bars", "Widget", "visualizer_bars", 16, 96, 4, str)
+        reset = QPushButton("Reset")
+        reset.clicked.connect(self.ui.reset_visualizer_position)
+        self._row(card, "Position", "Widget: back under the date on your wallpaper", reset,
+                  last=True)
+
+        # ---------------- Notifications ---------------- #
+        card = self._section("Notifications")
+        self._toggle(card, "Volume", "Show volume changes in the island", "volume_osd")
+        self._toggle(card, "Assignment reminders", "24 h, 3 h and 1 h before, and when overdue",
+                     "reminders")
+        self._toggle(card, "Rain alerts", "When rain is likely in the next few hours",
+                     "rain_alerts")
+        self._toggle(card, "Synced lyrics", "Current line in the open island (from LRCLIB)",
+                     "lyrics", last=True)
+
+        # ---------------- Focus timer ---------------- #
+        card = self._section("Focus timer")
+        self._slider(card, "Focus length", "Start it from the timer button in the island",
+                     "focus_minutes", 10, 60, 5, lambda v: f"{v} min")
+        self._slider(card, "Break length", "Starts on its own after a focus session",
+                     "break_minutes", 3, 15, 1, lambda v: f"{v} min", last=True)
+
+        # ---------------- General ---------------- #
+        card = self._section("General")
+        self._toggle(card, "Start with Windows", "", "start_with_windows")
+        discord = QPushButton("Set up…")
+        discord.clicked.connect(self.ui.open_discord_setup)
+        self._row(card, "Discord music", "Show Cloudy's songs on the island", discord)
+        data = QPushButton("Open folder")
+        data.clicked.connect(self.ui.open_data_folder)
+        self._row(card, "Data", "Assignments, settings and logs", data, last=True)
+        self.lay.addStretch(1)
+
+
+    # ---- building blocks ---- #
+    def _set(self, key, value):
+        self.ui.set_option(key, value)
+
+    def _section(self, name: str) -> QVBoxLayout:
+        label = QLabel(name.upper())
+        label.setObjectName("section")
+        label.setFont(T.ui_font(8.5, QFont.Weight.DemiBold))
+        self.lay.addSpacing(8)
+        self.lay.addWidget(label)
+        card = QFrame()
+        card.setObjectName("card")
+        inner = QVBoxLayout(card)
+        inner.setContentsMargins(16, 6, 16, 6)
+        inner.setSpacing(0)
+        self.lay.addWidget(card)
+        return inner
+
+    def _row(self, card: QVBoxLayout, title: str, desc: str, control: QWidget, last=False):
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 10, 0, 10)
+        text = QVBoxLayout()
+        text.setSpacing(1)
+        t = QLabel(title)
+        t.setFont(T.ui_font(10))
+        text.addWidget(t)
+        if desc:
+            d = QLabel(desc)
+            d.setObjectName("desc")
+            d.setFont(T.ui_font(8.5))
+            d.setWordWrap(True)
+            text.addWidget(d)
+        row.addLayout(text, 1)
+        row.addSpacing(12)
+        row.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
+        card.addLayout(row)
+        if not last:
+            sep = QFrame()
+            sep.setObjectName("sep")
+            card.addWidget(sep)
+
+    def _toggle(self, card, title, desc, key, last=False):
+        tg = Toggle(bool(self.cfg.get(key)))
+        tg.toggled.connect(lambda on, k=key: self._set(k, on))
+        if not hasattr(self, "_toggles"):
+            self._toggles = {}
+        self._toggles[key] = tg
+        self._row(card, title, desc, tg, last)
+
+    def _combo(self, card, title, desc, key, options, last=False):
+        box = QComboBox()
+        for label, value in options:
+            box.addItem(label, value)
+        idx = max(0, box.findData(self.cfg.get(key)))
+        box.setCurrentIndex(idx)
+        box.currentIndexChanged.connect(lambda i, b=box, k=key: self._set(k, b.itemData(i)))
+        self._row(card, title, desc, box, last)
+
+    def _slider(self, card, title, desc, key, lo, hi, step, fmt, last=False):
+        wrap = QWidget()
+        h = QHBoxLayout(wrap)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(10)
+        s = QSlider(Qt.Orientation.Horizontal)
+        s.setRange(lo, hi)
+        s.setSingleStep(step)
+        s.setPageStep(step)
+        s.setFixedWidth(150)
+        s.setValue(int(self.cfg.get(key)))
+        val = QLabel(fmt(s.value()))
+        val.setObjectName("value")
+        val.setFixedWidth(52)
+
+        def changed(v, k=key):
+            v = int(round(v / step) * step)
+            val.setText(fmt(v))
+            self._set(k, v)
+        s.valueChanged.connect(changed)
+        h.addWidget(s)
+        h.addWidget(val)
+        self._row(card, title, desc, wrap, last)
+
+    def sync(self, key, value):
+        """Keep switches in step when the tray menu changes something."""
+        tg = getattr(self, "_toggles", {}).get(key)
+        if tg is not None and tg.isChecked() != bool(value):
+            tg.blockSignals(True)
+            tg.setChecked(bool(value))
+            tg._pos = 1.0 if value else 0.0
+            tg.update()
+            tg.blockSignals(False)
