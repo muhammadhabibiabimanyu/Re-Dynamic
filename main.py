@@ -25,6 +25,8 @@ from app.recognizer import RecognitionService
 from app.settings import SettingsWindow
 from app.alerts import Alerts
 from app.focus import FocusTimer
+from app.personal import Personal
+from app.stats import Stats
 from app.services import (AudioCapture, LyricsService, MediaService, SystemService,
                           VolumeWatcher, WeatherService)
 from app.state import AppState
@@ -38,9 +40,25 @@ logging.basicConfig(level=logging.INFO, handlers=[_log_handler],
                     format="%(asctime)s %(levelname)s %(message)s")
 sys.excepthook = lambda *exc: logging.error("Unhandled exception", exc_info=exc)
 
-APP_NAME = "Personal UI"
-STARTUP_LNK = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Startup" / f"{APP_NAME}.lnk"
-LOCAL_LNK = ROOT / f"{APP_NAME}.lnk"
+APP_NAME = "Re Dynamic"            # default; you can rename it in Settings → Personal
+OLD_NAMES = ("Personal UI",)       # earlier names: their shortcuts get replaced
+STARTUP_DIR = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Startup"
+
+
+BAD_FILE_CHARS = set('<>:"/|?*') | {"\\"}
+
+
+def _file_name(name: str) -> str:
+    clean = "".join(ch for ch in (name or "") if ch not in BAD_FILE_CHARS).strip(" .")
+    return clean or APP_NAME
+
+
+def startup_lnk(name: str) -> Path:
+    return STARTUP_DIR / f"{_file_name(name)}.lnk"
+
+
+def local_lnk(name: str) -> Path:
+    return ROOT / f"{_file_name(name)}.lnk"
 
 
 # --------------------------------------------------------------------------- #
@@ -64,18 +82,29 @@ def make_shortcut(path: Path) -> None:
         "$s.TargetPath=" + q(target) + ";"
         "$s.Arguments=" + q(args) + ";"
         "$s.WorkingDirectory=" + q(ROOT) + ";"
-        "$s.Description=" + q(APP_NAME) + ";"
+        "$s.Description=" + q(path.stem) + ";"
         "$s.Save()"
     )
     subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
                    creationflags=0x08000000, check=False)  # CREATE_NO_WINDOW
 
 
-def set_startup(enabled: bool) -> None:
-    if enabled:
-        make_shortcut(STARTUP_LNK)
-    elif STARTUP_LNK.exists():
-        STARTUP_LNK.unlink()
+def sync_shortcuts(config, force: bool = False) -> None:
+    """Shortcuts carry the app's name: drop ones with an old name, make the
+    current ones (the Startup one only if "Start with Windows" is on)."""
+    name = config.get("app_name") or APP_NAME
+    stale = {*OLD_NAMES, config.get("shortcut_name") or ""} - {name, ""}
+    for old in stale:
+        for path in (startup_lnk(old), local_lnk(old)):
+            if path.exists():
+                path.unlink()
+    for path, wanted in ((local_lnk(name), True),
+                         (startup_lnk(name), bool(config.get("start_with_windows")))):
+        if wanted and (force or not path.exists()):
+            make_shortcut(path)
+        elif not wanted and path.exists():
+            path.unlink()
+    config.set("shortcut_name", name)
 
 
 # --------------------------------------------------------------------------- #
@@ -236,6 +265,13 @@ class PersonalUI:
         self.focus.finished.connect(self._on_focus_done)
         self.focus.changed.connect(self._sync_focus_action)
         self.island.set_focus(self.focus)
+        self.island.option_callback = self.set_option
+        # personal: weekly stats, greeting, your notes, favorite artists
+        self.stats = Stats(self.state, self.focus)
+        self.island.panel.stats.set_stats(self.stats)
+        self.personal = Personal(self.state)
+        self.personal.note.connect(lambda n: self.island.notify(**n))
+        self.personal.react.connect(self.island.eyes_react)
         self.lyrics = LyricsService()
         self.lyrics.ready.connect(self._on_lyrics)
         self.lyrics.start()
@@ -249,11 +285,8 @@ class PersonalUI:
         self.fs_timer.timeout.connect(self._check_fullscreen)
         self.fs_timer.start(1000)
 
-        if not self.config.get("first_run_done"):
-            if self.config.get("start_with_windows"):
-                set_startup(True)
-            make_shortcut(LOCAL_LNK)
-            self.config.set("first_run_done", True)
+        sync_shortcuts(self.config, force=not self.config.get("first_run_done"))
+        self.config.set("first_run_done", True)
 
         self._build_tray()
         self._register_hotkey()
@@ -275,7 +308,8 @@ class PersonalUI:
             "visualizer_bars": self.visualizer.set_bars,
             "hide_in_fullscreen": lambda _: self._check_fullscreen(force=True),
             "clock_24h": lambda _: (self.island.update(), self.island.panel.update()),
-            "start_with_windows": set_startup,
+            "start_with_windows": lambda _: sync_shortcuts(self.config),
+            "app_name": lambda _: self._apply_name(),
             "city": lambda _: self.weather.refresh(),
             "temperature_unit": lambda _: self.weather.refresh(),
             "island_attached": island,
@@ -289,6 +323,7 @@ class PersonalUI:
             "rain_alerts": lambda v: v and self.alerts.check_rain(),
             "reminders": lambda v: v and self.alerts.check_tasks(),
             "lyrics": lambda _: self.island.panel.update(),
+            "favorite_artists": lambda _: self.island.panel.lyrics._sync_favorite(),
             "island_blur": lambda _: (self.island.apply_settings(), self.visualizer.apply_look()),
         }
 
@@ -359,10 +394,21 @@ class PersonalUI:
         self.menu.addAction("Quit", self.app.quit)
 
         self.tray = QSystemTrayIcon(theme.app_icon())
-        self.tray.setToolTip(f"{APP_NAME} · click for settings")
+        self.tray.setToolTip(f"{self.name()} · click for settings")
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self._tray_clicked)
         self.tray.show()
+
+    # ---- name ---- #
+    def name(self) -> str:
+        return (self.config.get("app_name") or APP_NAME).strip() or APP_NAME
+
+    def _apply_name(self):
+        self.app.setApplicationDisplayName(self.name())
+        self.tray.setToolTip(f"{self.name()} · click for settings")
+        if self._settings is not None:
+            self._settings.setWindowTitle(f"Settings · {self.name()}")
+        sync_shortcuts(self.config)
 
     # ---- island notifications ---- #
     def _on_volume(self, level: float, muted: bool):
@@ -492,12 +538,14 @@ class PersonalUI:
         self.weather.stop()
         self.volume.stop()
         self.lyrics.stop()
+        self.stats.save(force=True)
         self.tray.hide()
 
 
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(Config().get("app_name") or APP_NAME)
     app.setQuitOnLastWindowClosed(False)
 
     lock = QLockFile(str(DATA_DIR / "app.lock"))

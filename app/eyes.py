@@ -139,7 +139,7 @@ class Eyes:
         if kind == "blink":
             self._start_blink(now, double=True)
         else:
-            self._react = (kind, now + (0.6 if kind == "wink" else 1.6))
+            self._react = (kind, now + {"wink": 0.6, "excited": 2.6}.get(kind, 1.6))
 
     def _start_blink(self, now: float, double: bool = False):
         self._blink_t = 0.0
@@ -151,14 +151,25 @@ class Eyes:
 
     # ---- drawing ---- #
     def paint(self, p: QPainter, center: QPointF, scale: float, alpha: float,
-              color: QColor | None = None) -> None:
+              color: QColor | None = None, mood: str | None = None) -> None:
+        """`mood` forces a look ("happy" or "excited"), e.g. inside a notification."""
         if alpha <= 0.01:
             return
         col = QColor(color or T.TEXT)
+        if mood is None and self._react is not None and self._react[0] == "excited":
+            mood = "excited"
+        if mood == "excited":
+            self._paint_excited(p, center, scale, alpha, col)
+            return
         p.save()
         p.setOpacity(p.opacity() * alpha)
         s = scale
         off = QPointF(self.look.x() * LOOK_X * s, self.look.y() * LOOK_Y * s)
+        if mood == "happy":
+            for side in (-1, 1):
+                self._arc(p, QPointF(center.x() + side * GAP * s / 2, center.y()), s, col, down=False)
+            p.restore()
+            return
         for side in (-1, 1):
             c = QPointF(center.x() + side * GAP * s / 2, center.y()) + off
             winking = self._react is not None and self._react[0] == "wink" and side < 0
@@ -184,6 +195,48 @@ class Eyes:
         if self.asleep:
             self._zzz(p, center + QPointF(GAP * s * 0.9, -EYE_H * s * 0.2), s, col)
         p.restore()
+
+    def _paint_excited(self, p: QPainter, center: QPointF, s: float, alpha: float, col: QColor):
+        """Sparkly star eyes with a little hop: a favorite song is on."""
+        t = time.monotonic()
+        hop = -abs(math.sin(t * math.pi * 2.2)) * 2.6 * s
+        p.save()
+        p.setOpacity(p.opacity() * alpha)
+        p.setPen(Qt.PenStyle.NoPen)
+        for side in (-1, 1):
+            c = QPointF(center.x() + side * GAP * s / 2, center.y() + hop)
+            pulse = 1.0 + 0.12 * math.sin(t * 9 + side)
+            glow = QColor(col)
+            glow.setAlphaF(0.18)
+            p.setBrush(glow)
+            p.drawEllipse(c, 6.2 * s * pulse, 6.2 * s * pulse)
+            p.setBrush(col)
+            p.drawPath(self._star(c, 5.6 * s * pulse, 1.5 * s * pulse))
+        # tiny sparkles that twinkle around the eyes
+        for k, (dx, dy) in enumerate(((-1.35, -0.9), (1.4, -1.0), (1.55, 0.7), (-1.5, 0.8))):
+            tw = 0.5 + 0.5 * math.sin(t * 6 + k * 1.7)
+            if tw < 0.15:
+                continue
+            sp = QColor(col)
+            sp.setAlphaF(0.85 * tw)
+            p.setBrush(sp)
+            at = QPointF(center.x() + dx * GAP * s * 0.75, center.y() + hop + dy * EYE_H * s * 0.7)
+            p.drawPath(self._star(at, 2.4 * s * tw, 0.6 * s))
+        p.restore()
+
+    @staticmethod
+    def _star(c: QPointF, outer: float, inner: float) -> QPainterPath:
+        path = QPainterPath()
+        for i in range(8):
+            r = outer if i % 2 == 0 else inner
+            a = math.pi / 4 * i - math.pi / 2
+            pt = QPointF(c.x() + r * math.cos(a), c.y() + r * math.sin(a))
+            if i == 0:
+                path.moveTo(pt)
+            else:
+                path.lineTo(pt)
+        path.closeSubpath()
+        return path
 
     def _brows(self, p: QPainter, center: QPointF, s: float, col: QColor):
         """Little slanted brows (inner ends raised): looks worried."""

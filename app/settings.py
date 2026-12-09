@@ -1,10 +1,11 @@
 """Settings window (tray icon → Settings…). Every change applies instantly."""
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, QVariantAnimation
+from PySide6.QtCore import QRectF, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import (QAbstractButton, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel,
-                               QLineEdit, QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget)
+                               QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSlider,
+                               QVBoxLayout, QWidget)
 
 from . import theme as T
 
@@ -19,6 +20,9 @@ QFrame#sep { background: rgba(255,255,255,14); max-height: 1px; min-height: 1px;
 QLineEdit { background: rgba(255,255,255,14); color: #F5F5F7; border: 1px solid rgba(255,255,255,22);
             border-radius: 7px; padding: 5px 9px; selection-background-color: rgba(255,255,255,70); }
 QLineEdit:focus { border-color: rgba(255,255,255,70); }
+QPlainTextEdit { background: rgba(255,255,255,14); color: #F5F5F7; border: 1px solid rgba(255,255,255,22);
+            border-radius: 7px; padding: 4px 6px; selection-background-color: rgba(255,255,255,70); }
+QPlainTextEdit:focus { border-color: rgba(255,255,255,70); }
 QComboBox { background: rgba(255,255,255,14); color: #F5F5F7; border: 1px solid rgba(255,255,255,22);
             border-radius: 7px; padding: 5px 10px; min-width: 110px; }
 QComboBox::drop-down { border: none; width: 18px; }
@@ -83,7 +87,7 @@ class SettingsWindow(QDialog):
         super().__init__(parent)
         self.ui = ui
         self.cfg = ui.config
-        self.setWindowTitle("Settings · Personal UI")
+        self.setWindowTitle(f"Settings · {ui.name()}")
         self.setWindowIcon(T.app_icon())
         self.setStyleSheet(QSS)
         self.setFont(T.ui_font(9.5))
@@ -105,6 +109,29 @@ class SettingsWindow(QDialog):
         title = QLabel("Settings")
         title.setFont(T.ui_font(16, QFont.Weight.DemiBold, display=True))
         self.lay.addWidget(title)
+
+        # ---------------- Personal ---------------- #
+        card = self._section("Personal")
+        self._line(card, "Your name", "The island greets you with it", "user_name", "e.g. Re")
+        self._combo(card, "Greeting language", "", "greeting_lang",
+                    [("English", "en"), ("Bahasa Indonesia", "id")])
+        self._toggle(card, "Greet me", "When the app starts, and when you come back after 10+ "
+                     "minutes away", "greet")
+        hi = QPushButton("Say hi now")
+        hi.clicked.connect(lambda: self.ui.personal.greet(force=True))
+        self._row(card, "Try the greeting", "Shows it on the island right away", hi)
+        self._line(card, "App name", "Shown in the tray, this window and the shortcuts", "app_name",
+                   "Re Dynamic")
+        self._lines(card, "Favorite artists", "One per line. The eyes get excited when they play. "
+                    "You can also tap ♥ in the Lyrics tab.", "favorite_artists",
+                    "SawanoHiroyuki[nZk]\nNeck Deep")
+        self._lines(card, "My notes", "One per line. Shows now and then while you're at the PC.",
+                    "my_notes", "Drink water\nYou've got this")
+        self._slider(card, "Show a note every", "Drag to the left to turn notes off", "notes_every",
+                     0, 120, 5, lambda v: "Off" if v == 0 else f"{v} min")
+        note = QPushButton("Show one now")
+        note.clicked.connect(lambda: self.ui.personal.show_note())
+        self._row(card, "Try a note", "Shows the next one on the island", note, last=True)
 
         # ---------------- Island ---------------- #
         card = self._section("Island")
@@ -233,6 +260,46 @@ class SettingsWindow(QDialog):
         self._toggles[key] = tg
         self._row(card, title, desc, tg, last)
 
+    def _line(self, card, title, desc, key, placeholder="", last=False):
+        edit = QLineEdit(self.cfg.get(key, "") or "")
+        edit.setPlaceholderText(placeholder)
+        edit.setFixedWidth(180)
+        edit.editingFinished.connect(lambda k=key, e=edit: self._set(k, e.text().strip()))
+        self._row(card, title, desc, edit, last)
+
+    def _lines(self, card, title, desc, key, placeholder="", last=False):
+        """A small multi-line box saved as a list (one item per line)."""
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setContentsMargins(0, 10, 0, 10)
+        v.setSpacing(4)
+        t = QLabel(title)
+        t.setFont(T.ui_font(10))
+        v.addWidget(t)
+        d = QLabel(desc)
+        d.setObjectName("desc")
+        d.setFont(T.ui_font(8.5))
+        d.setWordWrap(True)
+        v.addWidget(d)
+        edit = QPlainTextEdit("\n".join(self.cfg.get(key) or []))
+        edit.setPlaceholderText(placeholder)
+        edit.setFixedHeight(74)
+        v.addWidget(edit)
+        save = QTimer(self)
+        save.setSingleShot(True)
+        save.setInterval(700)
+        save.timeout.connect(lambda k=key, e=edit: self._set(
+            k, [ln.strip() for ln in e.toPlainText().splitlines() if ln.strip()]))
+        edit.textChanged.connect(save.start)
+        if not hasattr(self, "_texts"):
+            self._texts = {}
+        self._texts[key] = edit
+        card.addWidget(box)
+        if not last:
+            sep = QFrame()
+            sep.setObjectName("sep")
+            card.addWidget(sep)
+
     def _combo(self, card, title, desc, key, options, last=False):
         box = QComboBox()
         for label, value in options:
@@ -268,6 +335,13 @@ class SettingsWindow(QDialog):
 
     def sync(self, key, value):
         """Keep switches in step when the tray menu changes something."""
+        edit = getattr(self, "_texts", {}).get(key)
+        if edit is not None and not edit.hasFocus():
+            text = "\n".join(value or [])
+            if edit.toPlainText() != text:
+                edit.blockSignals(True)
+                edit.setPlainText(text)
+                edit.blockSignals(False)
         tg = getattr(self, "_toggles", {}).get(key)
         if tg is not None and tg.isChecked() != bool(value):
             tg.blockSignals(True)

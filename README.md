@@ -1,4 +1,4 @@
-# Personal UI
+# Re Dynamic
 
 A Dynamic Island and audio visualizer made for this laptop (1920×1080 at 125%, dark mode, taskbar set to auto-hide).
 
@@ -17,6 +17,10 @@ A Dynamic Island and audio visualizer made for this laptop (1920×1080 at 125%, 
   - Click a line to jump to it (Spotify and other players that allow seeking). For songs from Discord, where the timing is only an estimate, clicking the line being sung re-syncs the lyrics.
   - A slim player bar at the bottom shows the song, a progress bar you can click, and previous/play/next.
   - Lines only carry a start time, so the fill runs at a singing-like pace and always finishes before the next line.
+- **Stats tab:** your week at a glance: focus minutes today (with the last 7 days as small bars), your focus streak (days in a row with 10+ minutes of focus), assignments checked off this week, your top 5 songs (a play counts after 30 seconds) and top artists with minutes listened. Kept in `data/stats.json` for 60 days.
+- **Greets you:** when the app starts, and when you come back after 10+ minutes away, the eyes wake up and the island says "Good morning, Re" ("Selamat pagi, Re" in Bahasa Indonesia), plus how many assignments are due today or the weather. Late at night it asks "Still up, Re?".
+- **Your notes:** write short notes in Settings; one shows every 30 minutes (adjustable) while you're at the PC, in order.
+- **Favorite artists:** tap ♥ in the Lyrics tab (or list them in Settings). When one of their songs starts, the eyes turn into sparkly stars and hop.
 - **Synced lyrics:** when the island is open, the line being sung replaces the album name. Lyrics come from [LRCLIB](https://lrclib.net), a free lyrics database; only the song title, artist and length are sent.
 - **Eyes:** besides following your cursor, they get sleepy sooner at night (23:00–06:00), wink when you check off an assignment, look worried while something is overdue, smile when a focus session ends, and blink awake when music stops.
 
@@ -42,6 +46,7 @@ Click the tray icon (bottom right, near the clock) to open **Settings**. Changes
 - **Island:** attach to the top edge (notch style); minimize to a thin bar when not hovered; show briefly when the song changes; open on hover or on click; hover delay; eyes on the idle island (a short notch with only the eyes; they follow your cursor, blink and fall asleep when you are away, and hide while you hover); frosted-glass blur behind the island; opacity (50–100 %); 24-hour clock; hide over full-screen apps.
 - **Weather:** city (empty = auto-detect) and °C/°F.
 - **Visualizer:** show; style: *Rise from the taskbar* (bars grow from the taskbar edge across the screen and follow an auto-hide taskbar), *Glass widget* (a frosted card like the island, with the song and bars; drag it while unlocked), or *Both*; always on top; widget only: lock position (click-through), number of bars, reset position. The widget uses the island's blur and opacity settings.
+- **Personal:** your name, greeting language (English or Bahasa Indonesia), greet me on/off with a *Say hi now* button, app name, favorite artists, your notes and how often they show (with *Show one now*).
 - **Notifications:** volume pop-up, assignment reminders, rain alerts, synced lyrics (each can be turned off).
 - **Focus timer:** focus length (10–60 min) and break length (3–15 min).
 - **General:** start with Windows, Discord music setup, open the data folder.
@@ -49,14 +54,14 @@ Click the tray icon (bottom right, near the clock) to open **Settings**. Changes
 Right-click the tray icon for quick toggles and **Quit**.
 
 ## Running
-- Double-click **`Personal UI.lnk`** in this folder. It opens the packaged app, `bin\Personal UI\Personal UI.exe`, which doesn't need Python.
+- Double-click **`Re Dynamic.lnk`** in this folder. It opens the packaged app, `bin\Re Dynamic\Re Dynamic.exe`, which doesn't need Python. If you rename the app in Settings, the shortcuts are renamed too.
 - To run from source instead:
   ```powershell
   & "E:\personal ui\.venv\Scripts\pythonw.exe" "E:\personal ui\main.py"
   ```
 - To rebuild the .exe after changing the code (takes a few minutes):
   ```powershell
-  cd "E:\personal ui"; .venv\Scripts\python.exe -m PyInstaller --noconfirm --windowed --name "Personal UI" --icon "E:\personal ui\assets\icon.ico" --distpath bin --workpath build --specpath build --collect-submodules winrt --collect-all shazamio_core --collect-all shazamio --hidden-import pyaudiowpatch --hidden-import comtypes.stream main.py
+  cd "E:\personal ui"; .venv\Scripts\python.exe -m PyInstaller --noconfirm --windowed --name "Re Dynamic" --icon "E:\personal ui\assets\icon.ico" --distpath bin --workpath build --specpath build --collect-submodules winrt --collect-all shazamio_core --collect-all shazamio --hidden-import pyaudiowpatch --hidden-import comtypes.stream main.py
   ```
   The .exe uses the same `data` folder as the source version.
 - It starts with Windows through a shortcut in your Startup folder. Turn that off from the tray menu.
@@ -65,6 +70,7 @@ Right-click the tray icon for quick toggles and **Quit**.
 Everything is stored in `data/`:
 - `assignments.json`: your assignments
 - `config.json`: settings. `city` sets the weather location; leave it empty to detect it automatically from your connection.
+- `stats.json`: listening, focus and assignment counts for the Stats tab (last 60 days)
 - `app.log`: error log (kept under about 1 MB, with two older copies)
 
 Weather comes from [Open-Meteo](https://open-meteo.com) (free, no account needed). Media info comes from Windows' own media controls, so it works with Spotify, YouTube in a browser, Media Player and others.

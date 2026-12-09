@@ -22,6 +22,7 @@ class AppState(QObject):
     system_changed = Signal()
     palette_changed = Signal()
     tasks_changed = Signal()
+    task_completed = Signal(bool)       # an assignment was checked (True) or unchecked
 
     def __init__(self, config, tasks):
         super().__init__()

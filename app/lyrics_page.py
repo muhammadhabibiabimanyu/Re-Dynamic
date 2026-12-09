@@ -393,6 +393,9 @@ class LyricsPage(QWidget):
         self.prev_btn.clicked.connect(media_service.previous)
         self.play_btn.clicked.connect(media_service.play_pause)
         self.next_btn.clicked.connect(media_service.next)
+        # ♥ marks the artist as a favorite (the eyes get excited when they play)
+        self.fav_btn = IconButton("", 30, 11, self)
+        self.fav_btn.clicked.connect(self._toggle_favorite)
         self._art_px = None
         self._art_key = None
         self._bar_hover = False
@@ -422,8 +425,48 @@ class LyricsPage(QWidget):
             b.setVisible(ctl)
         self.play_btn.glyph = T.ICON_PAUSE if self.state.media.get("playing") else T.ICON_PLAY
         self.play_btn.update()
+        self._sync_favorite()
+        self.resizeEvent(None)
         self.lyrics.clickable = self._seekable() or self._syncable()
         self.update()
+
+    # ---- favorites ---- #
+    def _is_fav(self) -> bool:
+        from .personal import is_favorite
+        return is_favorite(self.state.media.get("artist", ""),
+                           self.state.config.get("favorite_artists"))
+
+    def _sync_favorite(self):
+        artist = self.state.media.get("artist") or ""
+        self.fav_btn.setVisible(bool(self.state.media.get("active") and artist))
+        fav = self._is_fav()
+        self.fav_btn.glyph = "" if fav else ""      # filled / outline heart
+        self.fav_btn.color = QColor("#FF6FA8") if fav else None
+        self.fav_btn.setToolTip(f"Remove {artist} from favorites" if fav
+                                else f"Add {artist} to favorite artists")
+        self.fav_btn.update()
+
+    def _toggle_favorite(self):
+        from .personal import is_favorite
+        artist = (self.state.media.get("artist") or "").strip()
+        if not artist:
+            return
+        favs = list(self.state.config.get("favorite_artists") or [])
+        if self._is_fav():
+            favs = [f for f in favs if not is_favorite(artist, [f])]
+        else:
+            favs.append(artist)
+        win = self.window()
+        setter = getattr(win, "option_callback", None)
+        if setter:
+            setter("favorite_artists", favs)
+        else:
+            self.state.config.set("favorite_artists", favs)
+        self._sync_favorite()
+        if not self._is_fav():
+            return
+        if hasattr(win, "eyes"):
+            win.eyes.react("excited")
 
     def _line_clicked(self, t: float):
         if self._seekable():
@@ -449,6 +492,8 @@ class LyricsPage(QWidget):
         self.next_btn.move(int(w - 16 - 30), int(cy - 15))
         self.play_btn.move(int(w - 16 - 30 - 6 - 34), int(cy - 17))
         self.prev_btn.move(int(w - 16 - 30 - 6 - 34 - 6 - 30), int(cy - 15))
+        right = self.prev_btn.x() - 12 if not self.prev_btn.isHidden() else w - 16
+        self.fav_btn.move(int(right - 30), int(cy - 15))
 
     def showEvent(self, e):
         self.timer.start(500)
@@ -529,7 +574,8 @@ class LyricsPage(QWidget):
             p.drawText(QRectF(ax, ay, size, size), Qt.AlignmentFlag.AlignCenter, T.ICON_MUSIC)
         from .island import elide
         tx = ax + size + 12
-        right = self.prev_btn.x() - 14 if self.prev_btn.isVisible() else self.width() - 18
+        right = (self.fav_btn.x() if not self.fav_btn.isHidden() else
+                 self.prev_btn.x() if not self.prev_btn.isHidden() else self.width() - 4) - 14
         tw = max(40.0, right - tx)
         f1 = T.ui_font(9.5, QFont.Weight.DemiBold)
         f2 = T.ui_font(8.5)

@@ -40,7 +40,8 @@ FACE_W = 74          # idle: short notch showing only the eyes
 FACE_H_ATTACHED = 26
 FACE_H_FLOAT = 24
 # expanded size per tab: Home, Assignments, Lyrics (bigger)
-EXPANDED_SIZE = {0: (648, 292), 1: (648, 348), 2: (780, 452)}
+EXPANDED_SIZE = {0: (648, 292), 1: (648, 348), 2: (780, 452), 3: (648, 352)}   # + Stats
+ICON_STATS = ""
 ICON_LYRICS = ""
 PAD = 18
 MIN_W = 132          # minimized bar width
@@ -88,6 +89,7 @@ class IconButton(QAbstractButton):
         self.glyph_pt = glyph_pt
         self.filled = False
         self.subtle = False        # faint circle even when not hovered
+        self.color = None          # glyph colour (default: white)
         self.setFixedSize(size, size)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._hover = False
@@ -116,7 +118,7 @@ class IconButton(QAbstractButton):
             elif self.subtle:
                 p.setBrush(QColor(255, 255, 255, 14))
                 p.drawEllipse(r)
-            p.setPen(T.TEXT)
+            p.setPen(self.color or T.TEXT)
         p.setFont(T.icon_font(self.glyph_pt))
         p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.glyph)
 
@@ -579,6 +581,7 @@ class TaskRow(QWidget):
     def _toggle(self, done):
         self.state.tasks.update(self.item["id"], done=done)
         self.item["done"] = done
+        self.state.task_completed.emit(bool(done))
         win = self.window()
         if done and hasattr(win, "eyes_react"):
             win.eyes_react("wink")
@@ -762,6 +765,8 @@ class Panel(QWidget):
         self.tab_home = TabButton(T.ICON_HOME, "Home", self)
         self.tab_tasks = TabButton(T.ICON_TASKS, "Assignments", self)
         self.tab_lyrics = TabButton(ICON_LYRICS, "Lyrics", self)
+        self.tab_stats = TabButton(ICON_STATS, "Stats", self)
+        self.tab_stats.clicked.connect(lambda: self.set_tab(3))
         self.tab_home.setChecked(True)
         self.tab_home.clicked.connect(lambda: self.set_tab(0))
         self.tab_tasks.clicked.connect(lambda: self.set_tab(1))
@@ -772,6 +777,7 @@ class Panel(QWidget):
         header.addWidget(self.tab_home)
         header.addWidget(self.tab_tasks)
         header.addWidget(self.tab_lyrics)
+        header.addWidget(self.tab_stats)
         header.addStretch(1)
         header.addWidget(self.next_due)
         header.addSpacing(6)
@@ -799,6 +805,9 @@ class Panel(QWidget):
         self.stack.addWidget(self.home)
         self.stack.addWidget(self.tasks)
         self.stack.addWidget(self.lyrics)
+        from .stats_page import StatsPage
+        self.stats = StatsPage(state, self.stack)
+        self.stack.addWidget(self.stats)
         root.addWidget(self.stack, 1)
 
         state.tasks_changed.connect(self._update_header)
@@ -808,6 +817,7 @@ class Panel(QWidget):
         self.tab_home.setChecked(index == 0)
         self.tab_tasks.setChecked(index == 1)
         self.tab_lyrics.setChecked(index == 2)
+        self.tab_stats.setChecked(index == 3)
         self.stack.setCurrentIndex(index)
         self.tab_changed.emit(index)
 
@@ -818,7 +828,7 @@ class Panel(QWidget):
         if nxt:
             text, _ = due_status(nxt)
             f = self.next_due.font()
-            self.next_due.setText(elide(f"Next: {nxt['title']} · {text}", f, 300))
+            self.next_due.setText(elide(f"Next: {nxt['title']} · {text}", f, 170))
         else:
             self.next_due.setText("")
 
@@ -854,6 +864,8 @@ class Island(QWidget):
         self._note_timer = QTimer(self)
         self._note_timer.setSingleShot(True)
         self._note_timer.timeout.connect(self._end_note)
+        self._note_anim = QTimer(self)
+        self._note_anim.timeout.connect(lambda: self.update(self.pill_rect().toRect().adjusted(0, 0, 0, 4)))
         self._track_key = None
 
         w = max(v[0] for v in EXPANDED_SIZE.values()) + 2 * MARGIN
@@ -1157,6 +1169,8 @@ class Island(QWidget):
     stats_callback = None
     # set by main.py: opens the Settings window
     settings_callback = None
+    # set by main.py: change a setting (keeps the Settings window in step)
+    option_callback = None
 
     def _open_settings(self):
         self.collapse()
@@ -1601,7 +1615,8 @@ class Island(QWidget):
     # ---- notifications ---- #
     def notify(self, kind: str, text: str, icon: str = "", sub: str = "",
                color: QColor | None = None, seconds: float = 4.0,
-               progress: float | None = None, emoji: bool = False, queue: bool = True):
+               progress: float | None = None, emoji: bool = False, queue: bool = True,
+               face: str | None = None):
         """Show a short message in the pill, e.g. volume, a reminder or a rain alert.
 
         A newer message of the same kind updates the one on screen in place.
@@ -1609,12 +1624,15 @@ class Island(QWidget):
         if not self.isVisible() or self._expanded:
             if queue:       # show it once the island is closed again
                 self._queued[kind] = dict(kind=kind, text=text, icon=icon, sub=sub, color=color,
-                                          seconds=seconds, progress=progress, emoji=emoji)
+                                          seconds=seconds, progress=progress, emoji=emoji,
+                                          face=face)
             return
         self._note = {"kind": kind, "text": text, "icon": icon, "sub": sub, "emoji": emoji,
                       "color": QColor(color) if color is not None else QColor(self.state.colors[0]),
-                      "progress": progress}
+                      "progress": progress, "face": face}
         self._note_timer.start(int(seconds * 1000))
+        if face:                       # the eyes in the pill keep moving (sparkle, hop)
+            self._note_anim.start(33)
         self._update_minimized()
         self._update_width()
         self.update()
@@ -1628,6 +1646,7 @@ class Island(QWidget):
 
     def _end_note(self):
         self._note = None
+        self._note_anim.stop()
         if self._queued:
             QTimer.singleShot(400, self._flush_queued)
         self._update_minimized()
@@ -1645,7 +1664,8 @@ class Island(QWidget):
             w += 8 + QFontMetricsF(f2).horizontalAdvance(n["sub"])
         if n["progress"] is not None:
             w += 12 + NOTE_BAR_W + 8 + QFontMetricsF(f2).horizontalAdvance("100")
-        return max(PILL_MIN_W_IDLE, min(360.0, w + 14 + 6))
+        cap = 470.0 if n["kind"] in ("note", "greeting") else 360.0    # your notes may be longer
+        return max(PILL_MIN_W_IDLE, min(cap, w + 14 + 6))
 
     def _paint_note(self, p: QPainter, r: QRectF):
         n = self._note
@@ -1658,7 +1678,11 @@ class Island(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(bgc)
         p.drawEllipse(circ)
-        if n["icon"]:
+        if n.get("face"):
+            # the island's own eyes instead of an icon (greeting, favorite song)
+            self.eyes.paint(p, QPointF(circ.center().x(), circ.center().y() + 0.5), 0.62, 1.0,
+                            color=col.lighter(140), mood=n["face"])
+        elif n["icon"]:
             p.setPen(col.lighter(125))
             p.setFont(T.emoji_font(9) if n["emoji"] else T.icon_font(9))
             p.drawText(circ, Qt.AlignmentFlag.AlignCenter, n["icon"])

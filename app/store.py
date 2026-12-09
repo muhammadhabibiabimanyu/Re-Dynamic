@@ -45,6 +45,14 @@ DEFAULT_CONFIG = {
     "rain_alerts": True,            # "rain likely around 15:00"
     "lyrics": True,                 # synced lyrics in the expanded view
     "focus_minutes": 25,
+    # personal
+    "app_name": "Re Dynamic",       # shown in the tray, Settings and the shortcuts
+    "user_name": "",                # "Good morning, <name>"
+    "greet": True,                  # greet me when I come back to the PC
+    "greeting_lang": "en",          # "en" or "id" (Bahasa Indonesia)
+    "favorite_artists": [],         # excited eyes when one of them plays
+    "my_notes": [],                 # short messages that show now and then
+    "notes_every": 30,              # minutes between notes (0 = off)
     "break_minutes": 5,
     "island_blur": True,            # frosted-glass blur behind the island (Windows)
     "island_opacity": 70,           # % (100 = solid black, lower = more see-through)
