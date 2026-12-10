@@ -413,18 +413,18 @@ class VolumeWatcher(QThread):
 
     def run(self):
         import comtypes
-        from pycaw.pycaw import AudioUtilities
+        from .audio_dev import DefaultVolume
         comtypes.CoInitialize()
+        speakers = DefaultVolume()
         try:
             ev, last, got_at = None, None, 0.0
             while not self._stop:
                 now = time.monotonic()
                 try:
-                    if ev is None or now - got_at > 5:      # follow default-device changes
-                        dev = AudioUtilities.GetSpeakers()
-                        new_ev = dev.EndpointVolume if dev is not None else None
-                        if new_ev is not None and new_ev is not ev:
-                            ev, last = new_ev, None             # don't pop up on a device switch
+                    if ev is None or now - got_at > 2:      # follow default-device changes
+                        ev, switched = speakers.get()
+                        if switched:
+                            last = None                         # don't pop up on a device switch
                         got_at = now
                     if ev is not None:
                         cur = (round(float(ev.GetMasterVolumeLevelScalar()), 3), bool(ev.GetMute()))
@@ -433,8 +433,11 @@ class VolumeWatcher(QThread):
                         last = cur
                 except Exception:
                     ev = None
+                    speakers.reset()
                 time.sleep(0.12)
         finally:
+            ev = None
+            speakers.reset()
             comtypes.CoUninitialize()
 
 

@@ -1281,7 +1281,11 @@ class Island(QWidget):
             c = QPointF(c.x() + getattr(self, "_pill_eye_x", 0.0), c.y())
         self.eyes.step(QPointF(QCursor.pos()), QPointF(self.mapToGlobal(c.toPoint())),
                        self._hovering)
-        # repaint just the eyes' neighbourhood, not the whole (large) window
+        # repaint just the eyes' neighbourhood, and only when they changed
+        key = (self.eyes.key(), int(c.x()), int(r.top()), int(r.height()))
+        if key == getattr(self, "_eye_key", None):
+            return
+        self._eye_key = key
         self.update(int(c.x()) - 40, int(r.top()), 80, int(r.height()) + 2)
 
     def _soon_tasks(self) -> list:
@@ -1351,13 +1355,22 @@ class Island(QWidget):
         areas = [(x - pad - side, y, side, hs), (x + w + pad, y, side, hs),
                  (x + 24, y + h + pad, max(8, w - 48), 16)]
         geo = scr.geometry()
+        # one grab of the box around all three areas (each grab has a fixed cost), then crop
+        bx0 = max(min(a[0] for a in areas), geo.left())
+        by0 = max(min(a[1] for a in areas), geo.top())
+        bx1 = min(max(a[0] + a[2] for a in areas), geo.right() + 1)
+        by1 = min(max(a[1] + a[3] for a in areas), geo.bottom() + 1)
+        if bx1 - bx0 < 3 or by1 - by0 < 3:
+            return
+        box = scr.grabWindow(0, bx0 - geo.left(), by0 - geo.top(), bx1 - bx0, by1 - by0).toImage()
+        dpr = box.width() / max(1, bx1 - bx0)
         shots = []
         for ax, ay, aw, ah in areas:
-            cx, cy = max(ax, geo.left()), max(ay, geo.top())
-            cw = min(ax + aw, geo.right() + 1) - cx
-            ch = min(ay + ah, geo.bottom() + 1) - cy
+            cx, cy = max(ax, bx0), max(ay, by0)
+            cw, ch = min(ax + aw, bx1) - cx, min(ay + ah, by1) - cy
             if cw > 2 and ch > 2:
-                shots.append(scr.grabWindow(0, cx - geo.left(), cy - geo.top(), cw, ch).toImage())
+                shots.append(box.copy(int((cx - bx0) * dpr), int((cy - by0) * dpr),
+                                      int(cw * dpr), int(ch * dpr)))
         avg = T.average_color(shots)
         if avg is None:
             return
@@ -1376,7 +1389,8 @@ class Island(QWidget):
         self.bg_anim.start()
 
     def _on_tick(self):
-        if self._bg_mode() == "behind" and self.isVisible():
+        self._ticks = getattr(self, "_ticks", 0) + 1
+        if self._bg_mode() == "behind" and self.isVisible() and self._ticks % 2 == 0:
             try:
                 self._sample_behind()
             except Exception:

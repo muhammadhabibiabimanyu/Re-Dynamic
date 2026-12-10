@@ -135,6 +135,13 @@ class Eyes:
                 lids = (t - 0.62) / 0.38                       # opening
         self.open = lids * (1.0 - 0.5 * min(1.0, self.sleep / 0.45))   # heavy lids when sleepy
 
+    def key(self):
+        """What the eyes look like now, rounded below a visible change: same key, no repaint."""
+        if self._react is not None:
+            return time.monotonic()                 # reactions animate on their own: always draw
+        return (round(self.look.x(), 2), round(self.look.y(), 2), round(self.open, 2),
+                round(self.sleep, 2), round(self.happy, 2))
+
     def react(self, kind: str):
         """'wink', 'happy' or 'blink' (e.g. a task done, focus finished, music stopped)."""
         now = time.monotonic()

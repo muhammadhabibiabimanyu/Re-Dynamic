@@ -7,6 +7,12 @@ from __future__ import annotations
 import time
 _T_MAIN = time.time()       # when our code starts running (for the startup log)
 
+import os as _os
+# numpy's OpenBLAS would start a worker thread per core and reserve ~480 MB for them;
+# we only do small FFTs, so one thread is plenty. Must be set before numpy loads.
+for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    _os.environ.setdefault(_var, "1")
+
 import ctypes
 import logging
 from logging.handlers import RotatingFileHandler

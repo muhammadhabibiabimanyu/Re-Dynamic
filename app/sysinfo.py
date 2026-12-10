@@ -229,6 +229,8 @@ class SysInfo(QThread):
         last_net, last_t = psutil.net_io_counters(), time.monotonic()
         slow = {}            # name -> next time
         ev, ev_at = None, 0.0
+        from .audio_dev import DefaultVolume
+        speakers = DefaultVolume()
         while not self._stop:
             self._wake.wait(1.0)
             self._wake.clear()
@@ -239,13 +241,6 @@ class SysInfo(QThread):
                 info["cpu"] = psutil.cpu_percent(None)
                 vm = psutil.virtual_memory()
                 info.update(ram=vm.percent, ram_used=vm.used, ram_total=vm.total)
-                net = psutil.net_io_counters()
-                dt = max(0.2, now - last_t)
-                info.update(up=(net.bytes_sent - last_net.bytes_sent) / dt,
-                            down=(net.bytes_recv - last_net.bytes_recv) / dt,
-                            sent=net.bytes_sent, recv=net.bytes_recv)
-                last_net, last_t = net, now
-                info["users"] = len(psutil.users())
             except Exception:
                 log.debug("sysinfo fast read failed", exc_info=True)
 
@@ -254,6 +249,20 @@ class SysInfo(QThread):
                     slow[name] = now + every
                     return True
                 return False
+
+            try:
+                # reading the adapters takes ~30 ms: every 2 s is plenty for a rate
+                if due("netio", 2):
+                    net = psutil.net_io_counters()
+                    dt = max(0.2, now - last_t)
+                    info.update(up=(net.bytes_sent - last_net.bytes_sent) / dt,
+                                down=(net.bytes_recv - last_net.bytes_recv) / dt,
+                                sent=net.bytes_sent, recv=net.bytes_recv)
+                    last_net, last_t = net, now
+                if due("users", 60):
+                    info["users"] = len(psutil.users())
+            except Exception:
+                log.debug("sysinfo net read failed", exc_info=True)
 
             try:
                 if due("disks", 30):
@@ -265,7 +274,7 @@ class SysInfo(QThread):
                     info["bin"] = recycle_bin()
                 if due("temp", 5):
                     info["cpu_temp"] = thermal.read()
-                if due("gpu", 10):
+                if due("gpu", 20):                  # starts nvidia-smi: not too often
                     info["gpu"] = nvidia_gpu()
                 if due("battery", 10):
                     b = psutil.sensors_battery()
@@ -277,9 +286,7 @@ class SysInfo(QThread):
             if comtypes is not None:
                 try:
                     if ev is None or now - ev_at > 5:
-                        from pycaw.pycaw import AudioUtilities
-                        dev = AudioUtilities.GetSpeakers()
-                        ev = dev.EndpointVolume if dev is not None else None
+                        ev, _ = speakers.get()
                         ev_at = now
                     if ev is not None:
                         with self._lock:
@@ -293,8 +300,10 @@ class SysInfo(QThread):
                         info["volume"] = (float(ev.GetMasterVolumeLevelScalar()), bool(ev.GetMute()))
                 except Exception:
                     ev = None
+                    speakers.reset()
             self.changed.emit(dict(info))
         ev = None                                  # release COM objects before uninitializing
+        speakers.reset()
         import gc
         gc.collect()
         if comtypes is not None:

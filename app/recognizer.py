@@ -95,15 +95,24 @@ class RecognitionService(QThread):
 
     # ---- helpers ---- #
     def _discord_peak(self) -> float:
-        from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+        # listing every audio session costs ~25 ms: do it every 10 s, read the meters each time
+        now = time.monotonic()
+        if now >= getattr(self, "_meters_at", 0.0):
+            from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+            meters = []
+            for s in AudioUtilities.GetAllSessions():
+                try:
+                    if s.Process and s.Process.name().lower().startswith("discord"):
+                        meters.append(s._ctl.QueryInterface(IAudioMeterInformation))
+                except Exception:
+                    continue
+            self._meters, self._meters_at = meters, now + 10
         peak = 0.0
-        for s in AudioUtilities.GetAllSessions():
+        for meter in self._meters:
             try:
-                if s.Process and s.Process.name().lower().startswith("discord"):
-                    meter = s._ctl.QueryInterface(IAudioMeterInformation)
-                    peak = max(peak, float(meter.GetPeakValue()))
+                peak = max(peak, float(meter.GetPeakValue()))
             except Exception:
-                continue
+                self._meters_at = 0.0               # a session ended: list them again next time
         return peak
 
     def _cover(self, url: str | None) -> bytes | None:
