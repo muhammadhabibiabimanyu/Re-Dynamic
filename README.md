@@ -61,7 +61,7 @@ Right-click the tray icon for quick toggles and **Quit**.
   ```
 - To rebuild the .exe after changing the code (takes a few minutes):
   ```powershell
-  cd "E:\personal ui"; .venv\Scripts\python.exe -m PyInstaller --noconfirm --windowed --name "Re Dynamic" --icon "E:\personal ui\assets\icon.ico" --distpath bin --workpath build --specpath build --collect-submodules winrt --collect-all shazamio_core --collect-all shazamio --hidden-import pyaudiowpatch --hidden-import comtypes.stream main.py
+  cd "E:\personal ui"; .venv\Scripts\python.exe build.py
   ```
   The .exe uses the same `data` folder as the source version.
 - It starts with Windows through a shortcut in your Startup folder. Turn that off from the tray menu.

@@ -1,33 +1,41 @@
 """Background data sources: media session, weather, system stats, audio capture."""
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 import threading
 import time
 import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
 
-import numpy as np
 import psutil
 from PySide6.QtCore import QObject, QThread, Signal
+
+from .lazy import LazyModule
+
+# heavy: loaded on first use, so the island can appear before they're ready
+asyncio = LazyModule("asyncio")
+np = LazyModule("numpy")
 
 # --------------------------------------------------------------------------- #
 # Media (Windows "Global System Media Transport Controls": Spotify, browsers,
 # Media Player, etc.)
 # --------------------------------------------------------------------------- #
-try:
-    from winrt.windows.media.control import (
-        GlobalSystemMediaTransportControlsSessionManager as MediaManager,
-        GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
-    )
-    from winrt.windows.storage.streams import Buffer, InputStreamOptions
+# winrt takes ~0.2 s to load, so the media thread loads it (see _load_winrt)
+MediaManager = PlaybackStatus = Buffer = InputStreamOptions = None
 
-    HAVE_WINRT = True
-except Exception:  # pragma: no cover - only if packages are missing
-    HAVE_WINRT = False
+
+def _load_winrt() -> bool:
+    global MediaManager, PlaybackStatus, Buffer, InputStreamOptions
+    try:
+        from winrt.windows.media.control import (
+            GlobalSystemMediaTransportControlsSessionManager as MediaManager,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
+        )
+        from winrt.windows.storage.streams import Buffer, InputStreamOptions
+        return True
+    except Exception:  # pragma: no cover - only if packages are missing
+        return False
 
 
 def _seconds(value) -> float:
@@ -96,7 +104,7 @@ class MediaService(QThread):
 
     # ---- worker ---- #
     def run(self):
-        if not HAVE_WINRT:
+        if not _load_winrt():
             return
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
@@ -195,6 +203,7 @@ WEATHER_CODES = {
 
 
 def _get_json(url: str, timeout: float = 10.0):
+    import urllib.request
     req = urllib.request.Request(url, headers={"User-Agent": "personal-ui-widget"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8"))

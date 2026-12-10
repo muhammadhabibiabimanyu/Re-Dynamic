@@ -144,7 +144,7 @@ class Personal(QObject):
     # ---- favorite artists ---- #
     def _on_media(self):
         m = self.state.media
-        if not (m.get("active") and m.get("playing") and m.get("title")):
+        if not (m.get("active") and m.get("playing") and m.get("title")) or m.get("unknown"):
             return
         key = (m.get("title"), m.get("artist"))
         if key == self._fav_key:

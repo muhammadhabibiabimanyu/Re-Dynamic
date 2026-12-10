@@ -364,7 +364,7 @@ class Visualizer(QWidget):
     def _paint_widget(self, p: QPainter):
         card = self._card()
         # glass: same tint as the island, over the blur
-        bg = QColor(T.ISLAND_BG)
+        bg = self.state.island_bg()
         bg.setAlphaF(max(0.3, min(1.0, float(self.cfg.get("island_opacity", 70)) / 100)))
         if not self._blur_on():
             bg.setAlphaF(min(1.0, bg.alphaF() + 0.12))   # no blur: a bit more solid

@@ -6,6 +6,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter
 from PySide6.QtWidgets import QWidget
 
 from . import theme as T
+from .games import format_played
 
 FOCUS_COL = QColor("#5AD7A0")
 CARD = QColor(255, 255, 255, 14)
@@ -47,18 +48,23 @@ class StatsPage(QWidget):
         if self._sum is None and self.stats is not None:
             self._sum = self.stats.summary()
         s = self._sum or {"top_songs": [], "top_artists": [], "listen_minutes": 0, "focus_today": 0,
-                          "sessions_today": 0, "focus_week": [0] * 7, "streak": 0, "tasks_week": 0}
+                          "sessions_today": 0, "focus_week": [0] * 7, "streak": 0, "tasks_week": 0,
+                          "games_week": 0, "top_game": None}
         w, h = self.width(), self.height()
         gap = 12
         tile_h = 84
-        tw = (w - 2 * gap) / 3
+        tw = (w - 3 * gap) / 4
         self._tile_focus(p, QRectF(0, 0, tw, tile_h), s)
         self._tile(p, QRectF(tw + gap, 0, tw, tile_h), "Focus streak",
                    f"{s['streak']}", "day" if s["streak"] == 1 else "days",
                    "10+ min of focus a day", icon="🔥" if s["streak"] else "")
         n = s["tasks_week"]
         self._tile(p, QRectF(2 * (tw + gap), 0, tw, tile_h), "Done this week",
-                   f"{n}", "assignment" if n == 1 else "assignments", "Checked off in 7 days")
+                   f"{n}", "task" if n == 1 else "tasks", "Assignments checked off")
+        g = s["games_week"]
+        self._tile(p, QRectF(3 * (tw + gap), 0, tw, tile_h), "Games this week",
+                   format_played(g) if g >= 60 else "0", "" if g >= 60 else "min",
+                   f"Mostly {s['top_game']}" if s["top_game"] else "Steam games you play")
         top = tile_h + gap
         lw = w * 0.58
         self._songs(p, QRectF(0, top, lw, h - top), s)
@@ -108,17 +114,17 @@ class StatsPage(QWidget):
         n = s["sessions_today"]
         p.setPen(QColor(255, 255, 255, 105))
         p.setFont(T.ui_font(8))
-        p.drawText(QRectF(r.left() + 14, r.bottom() - 24, r.width() - 80, 16),
-                   Qt.AlignmentFlag.AlignVCenter, f"{n} session{'s' if n != 1 else ''} done")
+        p.drawText(QRectF(r.left() + 14, r.bottom() - 24, r.width() - 74, 16),
+                   Qt.AlignmentFlag.AlignVCenter, f"{n} session{'s' if n != 1 else ''}")
         # last 7 days of focus as tiny bars (today on the right)
         week = s["focus_week"]
         peak = max(max(week), 1)
-        bw, bg = 6, 3
-        x0 = r.right() - 14 - 7 * bw - 6 * bg
-        base = r.bottom() - 18
+        bw, bg = 5, 2.5
+        x0 = r.right() - 12 - 7 * bw - 6 * bg
+        base = r.bottom() - 12
         p.setPen(Qt.PenStyle.NoPen)
         for i, secs in enumerate(week):
-            hh = max(2.5, 34 * secs / peak)
+            hh = max(2.5, 24 * secs / peak)
             col = QColor(FOCUS_COL)
             col.setAlphaF(1.0 if i == 6 else 0.45)
             p.setBrush(col)

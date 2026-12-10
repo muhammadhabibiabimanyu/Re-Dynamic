@@ -52,7 +52,21 @@ DEFAULT_CONFIG = {
     "greeting_lang": "en",          # "en" or "id" (Bahasa Indonesia)
     "favorite_artists": [],         # excited eyes when one of them plays
     "my_notes": [],                 # short messages that show now and then
-    "notes_every": 30,              # minutes between notes (0 = off)
+    "notes_every": 30,
+    "game_summary": True,           # "Played 2h 14m" when a Steam game closes
+    "song_memories": True,          # "Your 12th play this week" now and then
+    "lyrics_extra": "romaji",       # Japanese lyrics: off | romaji | english | both
+    "wallpaper_colors": True,       # idle island colours from your wallpaper
+    "wallpaper_tint": True,         # island background tinted with the wallpaper's colour
+    "island_bg": "behind",
+    "show_sidebar": True,           # system sidebar on the desktop edge
+    "sidebar_side": "left",
+    "sidebar_style": "full",        # "full": full-height panel on the edge; "card": floating card
+    "sidebar_on_top": False,        # False: on the desktop, behind your windows
+    "sidebar_show_ip": False,       # False: 192.168.xx.xxx until clicked
+    "sidebar_avatar": "",
+    "taskbar_icons": False,         # pinned app icons recolored in the sidebar's neon palette
+    "taskbar_tint": True,           # Windows' taskbar in the sidebar's color (via TranslucentTB)           # "" = your Windows account picture          # island background: behind | wallpaper | black              # minutes between notes (0 = off)
     "break_minutes": 5,
     "island_blur": True,            # frosted-glass blur behind the island (Windows)
     "island_opacity": 70,           # % (100 = solid black, lower = more see-through)

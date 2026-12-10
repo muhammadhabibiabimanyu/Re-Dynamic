@@ -13,3 +13,6 @@ build/
 
 # Machine-specific shortcut
 *.lnk
+
+# Third-party helpers downloaded locally (TranslucentTB)
+tools/

@@ -129,16 +129,50 @@ class SettingsWindow(QDialog):
                     "my_notes", "Drink water\nYou've got this")
         self._slider(card, "Show a note every", "Drag to the left to turn notes off", "notes_every",
                      0, 120, 5, lambda v: "Off" if v == 0 else f"{v} min")
+        self._toggle(card, "Song memories", "Now and then: \"Your 12th play this week\" or "
+                     "\"You first played this on 3 Dec\"", "song_memories")
+        self._toggle(card, "Gaming summary", "\"Played 2h 14m\" when a Steam game closes; the time "
+                     "also goes in the Stats tab", "game_summary")
+        self._toggle(card, "Colors from your wallpaper", "When nothing is playing, the island "
+                     "takes its colors from your wallpaper", "wallpaper_colors")
+        self._combo(card, "Island background", "Always dark enough for white text",
+                    "island_bg", [("Match what's behind it", "behind"),
+                                  ("Wallpaper color", "wallpaper"), ("Black", "black")])
+        self._combo(card, "Japanese lyrics", "Extra line under each lyric line", "lyrics_extra",
+                    [("Romaji", "romaji"), ("English", "english"), ("Romaji + English", "both"),
+                     ("Off", "off")])
         note = QPushButton("Show one now")
         note.clicked.connect(lambda: self.ui.personal.show_note())
         self._row(card, "Try a note", "Shows the next one on the island", note, last=True)
+
+        # ---------------- Sidebar ---------------- #
+        card = self._section("Sidebar")
+        self._toggle(card, "Show sidebar", "CPU, RAM, disks, network, weather and more on the "
+                     "desktop edge. Win+Alt+S brings it in front for a moment", "show_sidebar")
+        self._combo(card, "Side", "", "sidebar_side", [("Left", "left"), ("Right", "right")])
+        self._combo(card, "Style", "Full height: a panel from the top of the screen to the bottom. "
+                    "Floating: a rounded card", "sidebar_style",
+                    [("Full height", "full"), ("Floating", "card")])
+        self._toggle(card, "Keep on top", "Off: it sits on the desktop, behind your windows",
+                     "sidebar_on_top")
+        self._toggle(card, "Color the taskbar to match", "Windows' taskbar takes the sidebar's color "
+                     "(uses TranslucentTB)", "taskbar_tint")
+        self._toggle(card, "Themed taskbar icons", "Pinned apps' icons in the sidebar's colors. "
+                     "Store apps keep theirs", "taskbar_icons")
+        self._toggle(card, "Show full IP address", "Off: hidden until you click it, for screenshots",
+                     "sidebar_show_ip")
+        pick = QPushButton("Choose…")
+        pick.clicked.connect(self._pick_avatar)
+        self._row(card, "Profile picture", "Your Windows account picture unless you choose one",
+                  pick, last=True)
 
         # ---------------- Island ---------------- #
         card = self._section("Island")
         self._toggle(card, "Attach to the top edge", "Sits flush with the screen edge like a notch",
                      "island_attached")
         self._toggle(card, "Minimize when not hovered",
-                     "Shrinks to a thin bar until your cursor reaches the top of the screen",
+                     "Shrinks to a thin bar until your cursor reaches the top of the screen. "
+                     "Stays open while music is playing",
                      "island_minimize")
         self._toggle(card, "Show briefly when the song changes",
                      "Pops out the song name for a few seconds, then minimizes again", "island_peek")
@@ -260,6 +294,13 @@ class SettingsWindow(QDialog):
         self._toggles[key] = tg
         self._row(card, title, desc, tg, last)
 
+    def _pick_avatar(self):
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self, "Profile picture", "",
+                                              "Images (*.png *.jpg *.jpeg *.bmp *.webp *.gif)")
+        if path:
+            self._set("sidebar_avatar", path)
+
     def _line(self, card, title, desc, key, placeholder="", last=False):
         edit = QLineEdit(self.cfg.get(key, "") or "")
         edit.setPlaceholderText(placeholder)
@@ -307,6 +348,9 @@ class SettingsWindow(QDialog):
         idx = max(0, box.findData(self.cfg.get(key)))
         box.setCurrentIndex(idx)
         box.currentIndexChanged.connect(lambda i, b=box, k=key: self._set(k, b.itemData(i)))
+        if not hasattr(self, "_combos"):
+            self._combos = {}
+        self._combos[key] = box
         self._row(card, title, desc, box, last)
 
     def _slider(self, card, title, desc, key, lo, hi, step, fmt, last=False):
@@ -342,6 +386,11 @@ class SettingsWindow(QDialog):
                 edit.blockSignals(True)
                 edit.setPlainText(text)
                 edit.blockSignals(False)
+        box = getattr(self, "_combos", {}).get(key)
+        if box is not None and box.currentData() != value and box.findData(value) >= 0:
+            box.blockSignals(True)
+            box.setCurrentIndex(box.findData(value))
+            box.blockSignals(False)
         tg = getattr(self, "_toggles", {}).get(key)
         if tg is not None and tg.isChecked() != bool(value):
             tg.blockSignals(True)

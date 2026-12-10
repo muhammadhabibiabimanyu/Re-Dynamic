@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QColor, QImage
 
 from .theme import palette_from_image
 
@@ -77,16 +77,38 @@ class AppState(QObject):
             img = QImage.fromData(art) if art else None
             new_art = img if img is not None and not img.isNull() else None
             self.art = new_art
-            self.colors = palette_from_image(new_art)
+            if new_art is None and self.wallpaper_colors is not None:
+                self.colors = self.wallpaper_colors      # nothing playing: match the wallpaper
+            else:
+                self.colors = palette_from_image(new_art)
             self.palette_changed.emit()
         self.media = data
         self.media_received = self.received.get(name, time.monotonic()) if name else time.monotonic()
         self.media_changed.emit()
 
+    wallpaper_colors = None      # palette from your wallpaper (used when no album art)
+    wallpaper_bg = None          # dark wallpaper-coloured background for the island
+
+    def island_bg(self) -> QColor:
+        from .theme import ISLAND_BG
+        return QColor(self.wallpaper_bg or ISLAND_BG)
+
+    def set_wallpaper(self, img, colors: bool = True, tint: bool = True):
+        from .theme import dark_tint
+        pal = palette_from_image(img) if img is not None else None
+        self.wallpaper_colors = pal if colors else None
+        self.wallpaper_bg = dark_tint(pal[0]) if (tint and pal) else None
+        self._art_key = None                          # re-pick colours now
+        self._choose()
+
     def source_label(self) -> str:
         m = self.media
         fmt = SOURCE_LABELS.get(m.get("source", "system"), "")
-        return fmt.format(app=m.get("app") or "Discord")
+        label = fmt.format(app=m.get("app") or "Discord")
+        if m.get("requester"):
+            by = f"queued by {m['requester']}"
+            label = f"{label} · {by}" if label else by
+        return label
 
     # ---- lyrics (filled in by LyricsService) ---- #
     lyrics_changed = Signal()
@@ -95,12 +117,15 @@ class AppState(QObject):
     lyrics_key = None
     lyrics_status = "none"   # "none" | "loading" | "ok" | "missing"
     lyrics_offset = 0.0      # set by tapping a line on songs that can't seek
+    lyrics_extra_changed = Signal()
+    lyrics_extra: dict = {}  # Japanese songs: {line: [romaji, english]}
 
     def set_lyrics(self, key, result):
         self.lyrics_key = key
         self.lyrics = (result or {}).get("synced")
         self.lyrics_plain = (result or {}).get("plain")
         self.lyrics_offset = 0.0
+        self.lyrics_extra = {}
         if key is None:
             self.lyrics_status = "none"
         elif result is False:
@@ -108,6 +133,11 @@ class AppState(QObject):
         else:
             self.lyrics_status = "ok" if (self.lyrics or self.lyrics_plain) else "missing"
         self.lyrics_changed.emit()
+
+    def set_lyrics_extra(self, key, data):
+        if key == self.lyrics_key:
+            self.lyrics_extra = data or {}
+            self.lyrics_extra_changed.emit()
 
     def lyric_pos(self) -> float:
         """Playback position used for lyrics (small lead so lines don't feel late)."""

@@ -53,12 +53,74 @@ def card_color(c: QColor) -> QColor:
 
 
 class _Entry:
-    __slots__ = ("t", "text", "y", "h", "rows", "first_h")
+    __slots__ = ("t", "text", "y", "h", "rows", "first_h", "subs")
 
     def __init__(self, t: float, text: str):
         self.t, self.text = t, text
         self.y = self.h = self.first_h = 0.0
         self.rows: list[tuple[int, int, float, float, float]] = []   # start, len, y, w, ascent
+        self.subs: list[tuple[str, float, float]] = []    # romaji/English rows: text, y, ascent
+
+
+class ExtraChip(QWidget):
+    """Small switch for Japanese songs: romaji → English → both → off."""
+
+    MODES = ("romaji", "english", "both", "off")
+    LABELS = {"romaji": "Romaji", "english": "English", "both": "Romaji + EN", "off": "Off"}
+
+    def __init__(self, state, parent=None):
+        super().__init__(parent)
+        self.state = state
+        self._hover = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.refresh()
+
+    def _mode(self) -> str:
+        m = self.state.config.get("lyrics_extra", "romaji")
+        return m if m in self.MODES else "romaji"
+
+    def _text(self) -> str:
+        return f"あ  {self.LABELS[self._mode()]}"
+
+    def refresh(self):
+        w = QFontMetricsF(T.ui_font(8.5, QFont.Weight.DemiBold)).horizontalAdvance(self._text())
+        self.setFixedSize(int(w + 22), 24)
+        mode = self._mode()
+        self.setToolTip("Lines under Japanese lyrics: click to switch "
+                        f"(now {self.LABELS[mode].lower()})")
+        self.update()
+
+    def enterEvent(self, e):
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self.update()
+
+    def mousePressEvent(self, e):
+        modes = self.MODES
+        new = modes[(modes.index(self._mode()) + 1) % len(modes)]
+        win = self.window()
+        setter = getattr(win, "option_callback", None)
+        if setter:
+            setter("lyrics_extra", new)
+        else:
+            self.state.config.set("lyrics_extra", new)
+        self.refresh()
+        self.parent().resizeEvent(None)
+        self.parent().update()
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        on = self._mode() != "off"
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, (60 if on else 26) + (24 if self._hover else 0)))
+        p.drawRoundedRect(QRectF(self.rect()), 12, 12)
+        p.setPen(QColor(255, 255, 255, 240 if on else 150))
+        p.setFont(T.ui_font(8.5, QFont.Weight.DemiBold))
+        p.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, self._text())
 
 
 class LyricsView(QWidget):
@@ -81,6 +143,12 @@ class LyricsView(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         state.lyrics_changed.connect(self._reset)
+        state.lyrics_extra_changed.connect(self.relayout)
+
+    def relayout(self):
+        """Romaji/English arrived or the setting changed: lay the lines out again."""
+        self._key = None
+        self.update()
 
     # ---- data / layout ---- #
     def _synced(self) -> bool:
@@ -88,6 +156,9 @@ class LyricsView(QWidget):
 
     def _font(self) -> QFont:
         return T.ui_font(21, QFont.Weight.Bold, display=True)
+
+    def _sub_font(self) -> QFont:
+        return T.ui_font(12, QFont.Weight.DemiBold)
 
     def _gap(self) -> float:
         return 12.0
@@ -101,7 +172,9 @@ class LyricsView(QWidget):
 
     def _build(self):
         synced, plain = self.state.lyrics, self.state.lyrics_plain
-        key = (id(synced), id(plain), self.width())
+        extra = self.state.lyrics_extra
+        mode = self.state.config.get("lyrics_extra", "romaji")
+        key = (id(synced), id(plain), self.width(), id(extra), mode)
         if key == self._key:
             return
         self._key = key
@@ -113,6 +186,7 @@ class LyricsView(QWidget):
             pairs = [(0.0, ln) for ln in (plain or [])]
         f = self._font()
         fm = QFontMetricsF(f)
+        sf = self._sub_font()
         opt = QTextOption()
         opt.setWrapMode(QTextOption.WrapMode.WordWrap)
         width = max(60.0, self.width() - 6.0)
@@ -138,8 +212,28 @@ class LyricsView(QWidget):
                                    line.naturalTextWidth(), line.ascent()))
                     ly += line.height()
                 lay.endLayout()
-                e.h = ly
                 e.first_h = e.rows[0][2] + fm.lineSpacing() if e.rows else ly
+                romaji, english = (extra.get(e.text) or [None, None])
+                subs = ([romaji] if mode in ("romaji", "both") else []) + \
+                       ([english] if mode in ("english", "both") else [])
+                if any(subs):
+                    ly += 3
+                for sub in subs:
+                    if not sub:
+                        continue
+                    slay = QTextLayout(sub, sf)
+                    slay.setTextOption(opt)
+                    slay.beginLayout()
+                    while True:
+                        line = slay.createLine()
+                        if not line.isValid():
+                            break
+                        line.setLineWidth(width)
+                        e.subs.append((sub[line.textStart():line.textStart() + line.textLength()],
+                                       ly, line.ascent()))
+                        ly += line.height()
+                    slay.endLayout()
+                e.h = ly
             out.append(e)
             y += e.h + self._gap()
         self._entries = out
@@ -340,6 +434,14 @@ class LyricsView(QWidget):
                 g.setColorAt(1, dim)
                 p.setPen(QPen(QBrush(g), 1))
             p.drawText(base, text)
+        if e.subs:
+            col = QColor(lit if done > 0.0 else dim)
+            col.setAlphaF(col.alphaF() * 0.78)
+            p.setPen(col)
+            p.setFont(self._sub_font())
+            for text, sy, asc in e.subs:
+                p.drawText(QPointF(0, top + sy + asc), text)
+            p.setFont(self._font())
 
     def _dots(self, p: QPainter, top: float, i: int):
         """Three dots that light up one by one through an instrumental break."""
@@ -396,6 +498,10 @@ class LyricsPage(QWidget):
         # ♥ marks the artist as a favorite (the eyes get excited when they play)
         self.fav_btn = IconButton("", 30, 11, self)
         self.fav_btn.clicked.connect(self._toggle_favorite)
+        self.extra_chip = ExtraChip(state, self)
+        self.extra_chip.hide()
+        state.lyrics_extra_changed.connect(self._sync_chip)
+        state.lyrics_changed.connect(self._sync_chip)
         self._art_px = None
         self._art_key = None
         self._bar_hover = False
@@ -430,6 +536,21 @@ class LyricsPage(QWidget):
         self.lyrics.clickable = self._seekable() or self._syncable()
         self.update()
 
+    def _sync_chip(self):
+        """Show the romaji/English switch only for Japanese songs."""
+        self.extra_chip.setVisible(bool(self.state.lyrics_extra) or
+                                   (self.state.config.get("lyrics_extra") == "off"
+                                    and self._japanese()))
+        self.extra_chip.refresh()
+        self.resizeEvent(None)
+        self.update()
+
+    def _japanese(self) -> bool:
+        from .translate import is_japanese_song
+        s = self.state
+        lines = [t for _, t in s.lyrics] if s.lyrics else list(s.lyrics_plain or [])
+        return s.lyrics_status == "ok" and is_japanese_song(lines)
+
     # ---- favorites ---- #
     def _is_fav(self) -> bool:
         from .personal import is_favorite
@@ -438,7 +559,8 @@ class LyricsPage(QWidget):
 
     def _sync_favorite(self):
         artist = self.state.media.get("artist") or ""
-        self.fav_btn.setVisible(bool(self.state.media.get("active") and artist))
+        self.fav_btn.setVisible(bool(self.state.media.get("active") and artist
+                                    and not self.state.media.get("unknown")))
         fav = self._is_fav()
         self.fav_btn.glyph = "" if fav else ""      # filled / outline heart
         self.fav_btn.color = QColor("#FF6FA8") if fav else None
@@ -494,6 +616,8 @@ class LyricsPage(QWidget):
         self.prev_btn.move(int(w - 16 - 30 - 6 - 34 - 6 - 30), int(cy - 15))
         right = self.prev_btn.x() - 12 if not self.prev_btn.isHidden() else w - 16
         self.fav_btn.move(int(right - 30), int(cy - 15))
+        right = (self.fav_btn.x() if not self.fav_btn.isHidden() else right + 30) - 8
+        self.extra_chip.move(int(right - self.extra_chip.width()), int(cy - self.extra_chip.height() / 2))
 
     def showEvent(self, e):
         self.timer.start(500)
@@ -574,7 +698,8 @@ class LyricsPage(QWidget):
             p.drawText(QRectF(ax, ay, size, size), Qt.AlignmentFlag.AlignCenter, T.ICON_MUSIC)
         from .island import elide
         tx = ax + size + 12
-        right = (self.fav_btn.x() if not self.fav_btn.isHidden() else
+        right = (self.extra_chip.x() if not self.extra_chip.isHidden() else
+                 self.fav_btn.x() if not self.fav_btn.isHidden() else
                  self.prev_btn.x() if not self.prev_btn.isHidden() else self.width() - 4) - 14
         tw = max(40.0, right - tx)
         f1 = T.ui_font(9.5, QFont.Weight.DemiBold)

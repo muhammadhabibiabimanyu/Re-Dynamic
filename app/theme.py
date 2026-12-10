@@ -64,6 +64,43 @@ def emoji_font(size: float) -> QFont:
     return f
 
 
+def dark_tint(color: QColor) -> QColor:
+    """A dark background in the colour's hue: white text stays easy to read."""
+    h, s, v, _ = color.getHsvF()
+    if h < 0 or s < 0.08:                      # greyish wallpaper: neutral dark
+        return QColor(ISLAND_BG)
+    out = QColor.fromHsvF(h, min(0.72, s * 0.9), 0.26)
+    out.setAlpha(ISLAND_BG.alpha())
+    return out
+
+
+def behind_tint(avg: QColor) -> QColor:
+    """Island background for what's behind it: same hue, always dark enough for
+    white text. Light windows give a soft dark grey, dark ones near-black."""
+    h, s, v, _ = avg.getHsvF()
+    lum = 0.2126 * avg.redF() + 0.7152 * avg.greenF() + 0.0722 * avg.blueF()
+    if h < 0 or s < 0.12:
+        out = QColor.fromHsvF(0.66, 0.06, 0.07 + 0.19 * lum)
+    else:
+        out = QColor.fromHsvF(h, min(0.7, s * 0.9), 0.12 + 0.16 * lum + 0.06 * s)
+    out.setAlpha(ISLAND_BG.alpha())
+    return out
+
+
+def average_color(images) -> QColor | None:
+    r = g = b = n = 0
+    for img in images:
+        if img is None or img.isNull():
+            continue
+        small = img.scaled(8, 4, Qt.AspectRatioMode.IgnoreAspectRatio,
+                           Qt.TransformationMode.SmoothTransformation)
+        for y in range(small.height()):
+            for x in range(small.width()):
+                c = small.pixelColor(x, y)
+                r, g, b, n = r + c.red(), g + c.green(), b + c.blue(), n + 1
+    return QColor(r // n, g // n, b // n) if n else None
+
+
 def palette_from_image(img: QImage | None) -> tuple[QColor, QColor]:
     """Pick two vivid colours from album art (primary, secondary)."""
     if img is None or img.isNull():

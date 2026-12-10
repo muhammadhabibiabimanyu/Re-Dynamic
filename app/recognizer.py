@@ -18,6 +18,8 @@ import time
 import urllib.request
 import wave
 
+from collections import deque
+
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
@@ -42,6 +44,17 @@ GAP_COOLDOWN = 60      # at most one such reset per minute (quiet song parts)
 def miss_delay(misses: int) -> int:
     return MISS_DELAYS[min(max(misses, 1), len(MISS_DELAYS)) - 1]
 QUIET_CLEAR = 12       # forget the song after this much Discord silence
+MUSIC_WINDOW = 15      # Discord sound this many seconds with at most one silent second
+                       # = music (a voice chat has pauses): show a music pill even
+                       # before the song is identified
+
+
+def listening_info(misses: int) -> dict:
+    """The island's media info while Discord plays music we can't name (yet)."""
+    return {"active": True, "unknown": True, "title": "Music in Discord",
+            "artist": "Identifying the song…" if misses < 2 else "Couldn't identify this song",
+            "album": "", "playing": True, "position": 0.0, "duration": 0.0, "art": None,
+            "app": "Discord"}
 
 
 def _to_wav(samples: np.ndarray, rate: int) -> bytes:
@@ -137,12 +150,33 @@ class RecognitionService(QThread):
         next_try = 0.0
         misses = 0
         candidate = None       # a shifted match waiting for confirmation
+        history: deque[bool] = deque(maxlen=MUSIC_WINDOW)   # was Discord audible, per second
+        listening = None       # the "Music in Discord" info on screen, if any
 
         def clear():
-            nonlocal current
-            if current is not None:
-                current = None
+            nonlocal current, listening
+            if current is not None or listening is not None:
+                current = listening = None
                 self.changed.emit({"active": False})
+
+        def music_like() -> bool:
+            return len(history) == MUSIC_WINDOW and sum(history) >= MUSIC_WINDOW - 1
+
+        def show_listening():
+            nonlocal current, listening
+            info = listening_info(misses)
+            current = None
+            if listening != info["artist"]:
+                listening = info["artist"]
+                self.changed.emit(info)
+
+        def forget():
+            """The song changed to one we can't name."""
+            nonlocal current
+            if music_like():
+                show_listening()
+            else:
+                clear()
 
         try:
             while not self._stop:
@@ -150,12 +184,14 @@ class RecognitionService(QThread):
                 if not self.config.get("recognize_discord_audio", True) or not self.wanted:
                     clear()
                     loud_since = quiet_since = None
+                    history.clear()
                     continue
                 try:
                     peak = self._discord_peak()
                 except Exception:
                     peak = 0.0
                 now = time.monotonic()
+                history.append(peak > 0.02)
                 if peak > 0.02:
                     if (quiet_since is not None and now - quiet_since >= GAP_RESET and misses
                             and now - last_gap_reset > GAP_COOLDOWN):
@@ -169,6 +205,8 @@ class RecognitionService(QThread):
                     if loud_since is None:
                         log.info("recognizer: Discord is playing sound (peak %.2f)", peak)
                     loud_since = loud_since or now
+                    if current is None and music_like():
+                        show_listening()
                 else:
                     quiet_since = quiet_since or now
                     # short dips (quiet intro, a pause between lines) don't count
@@ -203,7 +241,7 @@ class RecognitionService(QThread):
                     wait = miss_delay(misses)
                     log.info("recognizer: no match (next try in %ds)", wait)
                     if misses >= 2:
-                        clear()       # the song changed to something unknown
+                        forget()      # the song changed to something unknown
                     next_try = time.monotonic() + wait
                     continue
                 matches = result.get("matches") or [{}]
@@ -219,7 +257,7 @@ class RecognitionService(QThread):
                     log.info("recognizer: ignored unlikely match (skew %.3f, next try in %ds)",
                              skew, wait)
                     if misses >= 2:
-                        clear()
+                        forget()
                     next_try = time.monotonic() + wait
                     continue
                 if skew > SURE_SKEW and not known and candidate != key:
@@ -236,6 +274,7 @@ class RecognitionService(QThread):
                     cover = await asyncio.get_running_loop().run_in_executor(
                         None, self._cover, images.get("coverarthq") or images.get("coverart"))
                     current = {"key": key}
+                    listening = None
                     self.changed.emit({
                         "active": True, "title": track.get("title") or "Unknown",
                         "artist": track.get("subtitle") or "", "album": "",

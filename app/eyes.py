@@ -18,6 +18,7 @@ from . import theme as T
 
 EYE_W, EYE_H, GAP = 6.5, 10.0, 17.0      # at scale 1 (gap = centre to centre)
 LOOK_X, LOOK_Y = 3.4, 2.4                # how far the eyes can move
+FOLLOW_NEAR = 520.0                      # px: follow the cursor closely within this distance
 SLEEPY_AFTER = 60.0                      # s without mouse movement
 SLEEP_AFTER = 180.0
 NIGHT_SLEEPY, NIGHT_SLEEP = 20.0, 60.0   # 23:00-06:00: they tire much sooner
@@ -82,7 +83,10 @@ class Eyes:
         d = cursor - eye_center
         dist = math.hypot(d.x(), d.y())
         if dist > 0.5:
-            k = min(1.0, dist / 220.0) / dist
+            # near the top of the screen they track the cursor; further away they
+            # mostly look ahead, with just a hint toward it
+            near = 1.0 - min(1.0, max(0.0, (dist - FOLLOW_NEAR) / 250.0))
+            k = (min(1.0, dist / 220.0) * (0.25 + 0.75 * near)) / dist
             target = QPointF(d.x() * k, d.y() * k)
         else:
             target = QPointF(0, 0)

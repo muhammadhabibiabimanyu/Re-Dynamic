@@ -35,6 +35,9 @@ TIME_RE = re.compile(r"(?<![\d:])(\d{1,2}:)?\d{1,2}:\d{2}(?![\d:])")
 LINK_RE = re.compile(r"\[((?:[^\[\]]|\[[^\]]*\])+)\]\((https?://[^)\s]+)\)")
 CUSTOM_EMOJI_RE = re.compile(r"<a?:\w+:\d+>")
 MENTION_RE = re.compile(r"<[@#!&]+\d+>")
+# "-# 👥 Requested by <@123…>" (Cloudy) or "Requested by: name"
+REQUESTER_RE = re.compile(r"(?:requested|queued|added)\s+by\s*[:\-–]?\s*(?:<@!?(\d+)>|([^\n•|<]+))",
+                          re.I)
 GENERIC = re.compile(r"^(now\s*playing|started\s*playing|playing|music\s*player|track|song|"
                      r"currently\s*playing|player)\s*[:!.]*$", re.I)
 NOW_PLAYING_HINT = re.compile(r"now\s*playing|started\s*playing|\bplaying\b|nowplaying|"
@@ -194,8 +197,15 @@ def parse_now_playing(payload: dict) -> dict | None:
             duration = max(stamps)
 
     art = next((u for u in images if "emoji" not in u and "avatars" not in u), None)
+    requester_id = requester = None
+    m = REQUESTER_RE.search(blob)
+    if m:
+        requester_id = m.group(1)
+        if not requester_id:
+            requester = _clean(m.group(2))[:40] or None
     return {"title": title[:200], "artist": artist[:120], "duration": duration,
-            "position": position, "art_url": art, "paused": paused}
+            "position": position, "art_url": art, "paused": paused,
+            "requester_id": requester_id, "requester": requester}
 
 
 # --------------------------------------------------------------------------- #
@@ -211,6 +221,8 @@ class DiscordService(QThread):
         self._stop = False
         self._restart = False
         self.status_text = "Not set up"
+        self._token = None
+        self._people: dict[str, str] = {}      # Discord user id -> display name
         self._art_cache: dict[str, bytes | None] = {}
         self._reset_state()
 
@@ -304,6 +316,7 @@ class DiscordService(QThread):
     async def _session(self, token: str):
         import websockets
 
+        self._token = token
         loop = asyncio.get_running_loop()
         info = await loop.run_in_executor(None, self._rest, "/oauth2/applications/@me", token)
         team = info.get("team") or {}
@@ -416,8 +429,11 @@ class DiscordService(QThread):
                 prev["artist"] = prev["artist"] or track["artist"]
                 prev["msg"] = d["id"]
                 prev.pop("deleted_at", None)
+                prev["requester_id"] = prev.get("requester_id") or track["requester_id"]
+                prev["requester"] = prev.get("requester") or track["requester"]
             else:
                 track["started"] = now - track["position"]
+                self._learn_people(gid, d)
                 track["msg"] = d["id"]
                 track["bot"] = (author or {}).get("id")
                 if track["paused"]:
@@ -429,6 +445,45 @@ class DiscordService(QThread):
             tr = self.tracks.get(gid) if gid else None
             if tr and tr.get("msg") == d.get("id"):
                 tr["deleted_at"] = time.monotonic()   # song probably ended
+
+    # ---- who queued the song ---- #
+    def _learn_people(self, gid: str, d: dict):
+        """Names of users mentioned in the message (the requester), else ask Discord."""
+        for u in d.get("mentions") or []:
+            member = u.get("member") or {}
+            name = member.get("nick") or u.get("global_name") or u.get("username")
+            if u.get("id") and name:
+                self._people[u["id"]] = name
+        rid = None
+        m = REQUESTER_RE.search(json.dumps(d.get("components") or []) + json.dumps(d.get("embeds") or []))
+        if m:
+            rid = m.group(1)
+        if rid and rid not in self._people and rid not in self.owner_ids and self._token:
+            self._people[rid] = ""                       # asking; don't ask twice
+            try:
+                asyncio.get_running_loop().run_in_executor(None, self._lookup_person, gid, rid)
+            except RuntimeError:
+                pass
+
+    def _lookup_person(self, gid: str, uid: str):
+        for path in (f"/guilds/{gid}/members/{uid}", f"/users/{uid}"):
+            try:
+                data = self._rest(path, self._token)
+            except Exception:
+                continue
+            user = data.get("user", data)
+            name = data.get("nick") or user.get("global_name") or user.get("username")
+            if name:
+                self._people[uid] = name
+                return
+
+    def _requester(self, track: dict) -> str | None:
+        rid = track.get("requester_id")
+        if rid:
+            if rid in self.owner_ids:
+                return "you"
+            return self._people.get(rid) or None
+        return track.get("requester")
 
     def _debug(self, t: str, d: dict):
         """Keep the last 40 raw messages from the music bot to tune the parser."""
@@ -497,4 +552,5 @@ class DiscordService(QThread):
             "playing": not paused, "position": max(0.0, pos), "duration": dur,
             "art": self._art(track.get("art_url")),
             "app": self.bot_names.get(track.get("bot"), "Discord"),
+            "requester": self._requester(track),
         })

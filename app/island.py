@@ -10,7 +10,8 @@ from PySide6.QtCore import (QDateTime, QEasingCurve, QPointF, QRectF, QSize, QSi
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication,
                                QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit,
-                               QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
+                               QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout,
+                               QWidget)
 
 import sys
 
@@ -40,7 +41,9 @@ FACE_W = 74          # idle: short notch showing only the eyes
 FACE_H_ATTACHED = 26
 FACE_H_FLOAT = 24
 # expanded size per tab: Home, Assignments, Lyrics (bigger)
-EXPANDED_SIZE = {0: (648, 292), 1: (648, 348), 2: (780, 452), 3: (648, 352)}   # + Stats
+EXPANDED_SIZE = {0: (648, 292), 1: (648, 348), 2: (780, 452), 3: (648, 352),   # + Stats
+                 4: (648, 352)}                                                  # + Games
+ICON_GAMES = ""
 ICON_STATS = ""
 ICON_LYRICS = ""
 PAD = 18
@@ -121,6 +124,29 @@ class IconButton(QAbstractButton):
             p.setPen(self.color or T.TEXT)
         p.setFont(T.icon_font(self.glyph_pt))
         p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.glyph)
+
+
+class ElideLabel(QLabel):
+    """A label that shrinks with the space it gets, cutting its text with '…'."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(0)
+        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+    def setText(self, text: str):
+        self._full = text
+        self._fit()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit()
+
+    def _fit(self):
+        super().setText(QFontMetricsF(self.font()).elidedText(
+            self._full, Qt.TextElideMode.ElideRight, max(0, self.width())))
 
 
 class TabButton(QAbstractButton):
@@ -423,49 +449,62 @@ class ClockWeatherCard(Card):
 
 
 class StatsCard(Card):
+    """Your day so far: focus minutes, music minutes and focus streak (CPU / RAM
+    live in the sidebar now)."""
+    FOCUS_SESSIONS_GOAL = 4          # a full ring = four focus sessions
+    MUSIC_GOAL_MIN = 120
+    STREAK_GOAL = 7
+
     def __init__(self, state, parent=None):
         super().__init__(parent)
         self.state = state
-        state.system_changed.connect(self.update)
+        self.stats = None
         state.palette_changed.connect(self.update)
+
+    def set_stats(self, stats):
+        self.stats = stats
+        stats.changed.connect(self.update)
+        self.update()
 
     def paintEvent(self, e):
         p = QPainter(self)
         self.paint_card(p)
-        s = self.state.system
-        accent = self.state.colors[0]
-        items = []
-        bat = s.get("battery")
-        if bat is not None:
-            if bat <= 20 and not s.get("plugged"):
-                col = QColor("#FF5A5F")
-            elif s.get("plugged"):
-                col = QColor("#30D158")
-            else:
-                col = QColor(235, 235, 240)
-            items.append(("Battery" + (" ⚡" if s.get("plugged") else ""), bat, col))
-        items.append(("CPU", s.get("cpu", 0.0), accent))
-        items.append(("RAM", s.get("ram", 0.0), accent))
-
+        t = self.stats.today() if self.stats is not None else {}
+        focus, music, streak = t.get("focus_min", 0), t.get("listen_min", 0), t.get("streak", 0)
+        goal = self.FOCUS_SESSIONS_GOAL * int(self.state.config.get("focus_minutes", 25))
+        items = [
+            ("Focus", "min today", f"{focus:.0f}", focus / goal, QColor("#5AD7A0")),
+            ("Music", "min today", f"{music:.0f}", music / self.MUSIC_GOAL_MIN, self.state.colors[0]),
+            ("Streak", "day" if streak == 1 else "days", str(streak), streak / self.STREAK_GOAL,
+             QColor("#FF9F5A")),
+        ]
         col_w = self.width() / len(items)
-        for i, (label, value, color) in enumerate(items):
+        for i, (label, sub, value, frac, color) in enumerate(items):
             x0 = i * col_w + 14
             ring = QRectF(x0, (self.height() - 40) / 2, 40, 40)
             p.setPen(QPen(QColor(255, 255, 255, 30), 4))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(ring.adjusted(2, 2, -2, -2))
-            pen = QPen(color, 4)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            p.setPen(pen)
-            span = int(-360 * 16 * max(0.0, min(100.0, value or 0)) / 100)
-            p.drawArc(ring.adjusted(2, 2, -2, -2), 90 * 16, span)
+            if frac > 0:
+                pen = QPen(color, 4)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                p.setPen(pen)
+                span = int(-360 * 16 * max(0.02, min(1.0, frac)))
+                p.drawArc(ring.adjusted(2, 2, -2, -2), 90 * 16, span)
             p.setPen(T.TEXT)
-            p.setFont(T.ui_font(8, QFont.Weight.DemiBold))
-            p.drawText(ring, Qt.AlignmentFlag.AlignCenter, f"{round(value or 0)}")
+            p.setFont(T.ui_font(8.5, QFont.Weight.DemiBold))
+            p.drawText(ring, Qt.AlignmentFlag.AlignCenter, value)
+            tw = col_w - 62
             p.setPen(T.TEXT_DIM)
-            p.setFont(T.ui_font(8.5))
-            p.drawText(QRectF(ring.right() + 8, ring.top(), col_w - 62, 40),
-                       Qt.AlignmentFlag.AlignVCenter, label)
+            f = T.ui_font(8.5)
+            p.setFont(f)
+            p.drawText(QRectF(ring.right() + 8, ring.top() + 3, tw, 18),
+                       Qt.AlignmentFlag.AlignVCenter, elide(label, f, tw))
+            p.setPen(T.TEXT_FAINT)
+            f = T.ui_font(7.5)
+            p.setFont(f)
+            p.drawText(QRectF(ring.right() + 8, ring.top() + 19, tw, 16),
+                       Qt.AlignmentFlag.AlignVCenter, elide(sub, f, tw))
 
 
 class HomePage(QWidget):
@@ -482,6 +521,7 @@ class HomePage(QWidget):
         if self.isVisible():
             self.media.update()
             self.clock.update()
+            self.stats.update()
 
     def resizeEvent(self, e):
         w, h = self.width(), self.height()
@@ -767,19 +807,22 @@ class Panel(QWidget):
         self.tab_lyrics = TabButton(ICON_LYRICS, "Lyrics", self)
         self.tab_stats = TabButton(ICON_STATS, "Stats", self)
         self.tab_stats.clicked.connect(lambda: self.set_tab(3))
+        self.tab_games = TabButton(ICON_GAMES, "Games", self)
+        self.tab_games.clicked.connect(lambda: self.set_tab(4))
         self.tab_home.setChecked(True)
         self.tab_home.clicked.connect(lambda: self.set_tab(0))
         self.tab_tasks.clicked.connect(lambda: self.set_tab(1))
         self.tab_lyrics.clicked.connect(lambda: self.set_tab(2))
-        self.next_due = QLabel(self)
+        self.next_due = ElideLabel(self)
         self.next_due.setFont(T.ui_font(8.5))
         self.next_due.setStyleSheet("color: rgba(255,255,255,120);")
         header.addWidget(self.tab_home)
         header.addWidget(self.tab_tasks)
         header.addWidget(self.tab_lyrics)
         header.addWidget(self.tab_stats)
-        header.addStretch(1)
-        header.addWidget(self.next_due)
+        header.addWidget(self.tab_games)
+        header.addSpacing(8)
+        header.addWidget(self.next_due, 1)      # takes the spare room; cut with … when tight
         header.addSpacing(6)
         self.focus_lbl = QLabel(self)
         self.focus_lbl.setFont(T.ui_font(9, QFont.Weight.DemiBold))
@@ -808,6 +851,9 @@ class Panel(QWidget):
         from .stats_page import StatsPage
         self.stats = StatsPage(state, self.stack)
         self.stack.addWidget(self.stats)
+        from .games_page import GamesPage
+        self.games = GamesPage(state, self.stack)
+        self.stack.addWidget(self.games)
         root.addWidget(self.stack, 1)
 
         state.tasks_changed.connect(self._update_header)
@@ -818,6 +864,7 @@ class Panel(QWidget):
         self.tab_tasks.setChecked(index == 1)
         self.tab_lyrics.setChecked(index == 2)
         self.tab_stats.setChecked(index == 3)
+        self.tab_games.setChecked(index == 4)
         self.stack.setCurrentIndex(index)
         self.tab_changed.emit(index)
 
@@ -907,6 +954,12 @@ class Island(QWidget):
         self.eyes = Eyes()
         QTimer.singleShot(0, self._update_worry)
         self._face = 1.0 if self._eyes_wanted() else 0.0
+        # background that adapts to what's behind the island (see _sample_behind)
+        self._behind_bg = None
+        self.bg_anim = QVariantAnimation(self)
+        self.bg_anim.setDuration(600)
+        self.bg_anim.setEasingCurve(QEasingCurve(QEasingCurve.Type.InOutQuad))
+        self.bg_anim.valueChanged.connect(self._set_behind_bg)
         self.face_anim = QVariantAnimation(self)
         self.face_anim.setDuration(420)
         self.face_anim.setEasingCurve(QEasingCurve(QEasingCurve.Type.OutBack))
@@ -939,7 +992,10 @@ class Island(QWidget):
 
     @property
     def minimize(self) -> bool:
-        return bool(self.cfg.get("island_minimize", True))
+        """Shrink to a thin bar when idle; playing music doesn't count as idle."""
+        m = self.state.media
+        playing = bool(m.get("active") and m.get("playing"))
+        return bool(self.cfg.get("island_minimize", True)) and not playing
 
     def gap(self) -> float:
         return 0.0 if self.attached else float(TOP_GAP)
@@ -1211,7 +1267,7 @@ class Island(QWidget):
         self.face_anim.start()
 
     def _eye_tick(self):
-        if (self._face < 0.01 or self._t > 0.5 or self._m < 0.4 or not self.isVisible()
+        if (self._face < 0.01 or self._t > 0.5 or not self.isVisible()
                 or self._focus_on()):
             return
         pending = getattr(self, "_eye_pending", None)
@@ -1220,10 +1276,12 @@ class Island(QWidget):
             if time.monotonic() < pending[1]:
                 self.eyes.react(pending[0])
         r = self.pill_rect()
-        self.eyes.step(QPointF(QCursor.pos()), QPointF(self.mapToGlobal(r.center().toPoint())),
+        c = r.center()
+        if self._m < 0.4:                        # hovered pill: eyes sit between clock and weather
+            c = QPointF(c.x() + getattr(self, "_pill_eye_x", 0.0), c.y())
+        self.eyes.step(QPointF(QCursor.pos()), QPointF(self.mapToGlobal(c.toPoint())),
                        self._hovering)
         # repaint just the eyes' neighbourhood, not the whole (large) window
-        c = r.center()
         self.update(int(c.x()) - 40, int(r.top()), 80, int(r.height()) + 2)
 
     def _soon_tasks(self) -> list:
@@ -1249,9 +1307,14 @@ class Island(QWidget):
         self._was_active = bool(m.get("active"))
         self._update_face()
         self._update_width()
+        self._update_minimized()        # music playing keeps the pill open
         # peek: show the compact pill for a few seconds when a new song starts
         key = (m.get("title"), m.get("artist")) if m.get("active") else None
         if key != self._track_key:
+            self._track_since = time.monotonic()
+            if m.get("requester"):        # back to the artist once "queued by" has shown
+                self._update_width()
+                QTimer.singleShot(int(self.REQUESTER_SECS * 1000) + 50, self._update_width)
             first = self._track_key is None and key is None
             self._track_key = key
             if key and not first and self.cfg.get("island_peek", True):
@@ -1260,7 +1323,64 @@ class Island(QWidget):
         if self._t < 0.5:
             self.update()
 
+    # ---- background matching what's behind ---- #
+    def _bg_mode(self) -> str:
+        return self.cfg.get("island_bg", "behind")
+
+    def _island_bg(self) -> QColor:
+        if self._bg_mode() == "behind" and self._behind_bg is not None:
+            return QColor(self._behind_bg)
+        if self._bg_mode() == "black":
+            return QColor(T.ISLAND_BG)
+        return self.state.island_bg()
+
+    def _set_behind_bg(self, c):
+        self._behind_bg = QColor(c)
+        self.update()
+
+    def _sample_behind(self):
+        """Average the screen just beside and below the island (not the island itself)."""
+        scr = self.screen()
+        if scr is None:
+            return
+        r = self.pill_rect()
+        tl = self.mapToGlobal(r.topLeft().toPoint())
+        x, y, w, h = tl.x(), tl.y(), int(r.width()), int(r.height())
+        side, pad = 40, 8
+        hs = max(8, min(h, 44))
+        areas = [(x - pad - side, y, side, hs), (x + w + pad, y, side, hs),
+                 (x + 24, y + h + pad, max(8, w - 48), 16)]
+        geo = scr.geometry()
+        shots = []
+        for ax, ay, aw, ah in areas:
+            cx, cy = max(ax, geo.left()), max(ay, geo.top())
+            cw = min(ax + aw, geo.right() + 1) - cx
+            ch = min(ay + ah, geo.bottom() + 1) - cy
+            if cw > 2 and ch > 2:
+                shots.append(scr.grabWindow(0, cx - geo.left(), cy - geo.top(), cw, ch).toImage())
+        avg = T.average_color(shots)
+        if avg is None:
+            return
+        target = T.behind_tint(avg)
+        cur = self._behind_bg
+        if cur is None:
+            self._set_behind_bg(target)
+            return
+        end = self.bg_anim.endValue() if self.bg_anim.state() == QVariantAnimation.State.Running else cur
+        if max(abs(end.red() - target.red()), abs(end.green() - target.green()),
+               abs(end.blue() - target.blue())) < 5:
+            return
+        self.bg_anim.stop()
+        self.bg_anim.setStartValue(QColor(cur))
+        self.bg_anim.setEndValue(target)
+        self.bg_anim.start()
+
     def _on_tick(self):
+        if self._bg_mode() == "behind" and self.isVisible():
+            try:
+                self._sample_behind()
+            except Exception:
+                pass
         if self._t < 0.5:
             if int(time.time()) % 30 == 0:
                 self._update_width()        # a deadline may have come within 48 h
@@ -1355,7 +1475,7 @@ class Island(QWidget):
         path = self._shape(r, rad)
         self._update_region(r, rad)
         p.setPen(Qt.PenStyle.NoPen)
-        bg = QColor(T.ISLAND_BG)
+        bg = self._island_bg()                  # matches what's behind, the wallpaper, or black
         bg.setAlphaF(max(0.3, min(1.0, float(self.cfg.get("island_opacity", 70)) / 100)))
         p.setBrush(bg)
         p.drawPath(path)
@@ -1419,13 +1539,28 @@ class Island(QWidget):
     def _media_fonts(self):
         return T.ui_font(9, QFont.Weight.DemiBold), T.ui_font(8.8)
 
+    REQUESTER_SECS = 8.0
+
+    def _media_sub(self) -> str:
+        """The artist, or "queued by …" for the first seconds of a Discord song."""
+        m = self.state.media
+        req = m.get("requester")
+        if req and time.monotonic() - getattr(self, "_track_since", 0.0) < self.REQUESTER_SECS:
+            return f"queued by {req}"
+        return m.get("artist") or ""
+
     def _media_text(self, avail: float) -> tuple[str, str]:
         """Title and artist, elided to fit `avail` px (artist gives way first)."""
         m = self.state.media
         f1, f2 = self._media_fonts()
         fm1, fm2 = QFontMetricsF(f1), QFontMetricsF(f2)
         title = m.get("title") or "Unknown"
-        artist = m.get("artist") or ""
+        artist = self._media_sub()
+        if artist.startswith("queued by "):       # make room for it: the title gives way
+            sw = fm2.horizontalAdvance(artist)
+            if fm1.horizontalAdvance(title) + PILL_SEP + sw > avail and avail - sw - PILL_SEP > 60:
+                return (fm1.elidedText(title, Qt.TextElideMode.ElideRight, avail - sw - PILL_SEP),
+                        artist)
         tw = fm1.horizontalAdvance(title)
         if tw >= avail or not artist:
             return fm1.elidedText(title, Qt.TextElideMode.ElideRight, avail), ""
@@ -1442,7 +1577,7 @@ class Island(QWidget):
         if m.get("active"):
             f1, f2 = self._media_fonts()
             title = m.get("title") or "Unknown"
-            artist = m.get("artist") or ""
+            artist = self._media_sub()
             text_w = QFontMetricsF(f1).horizontalAdvance(title)
             if artist:
                 text_w += PILL_SEP + QFontMetricsF(f2).horizontalAdvance(artist)
@@ -1460,7 +1595,13 @@ class Island(QWidget):
         if soon:
             w += 18 + 12 + QFontMetricsF(T.ui_font(8.5, QFont.Weight.DemiBold)).horizontalAdvance(
                 f"{len(soon)} due")
+        if self._pill_eyes():
+            w += 52
         return max(PILL_MIN_W_IDLE, w + 16)
+
+    def _pill_eyes(self) -> bool:
+        """Eyes stay in the hovered idle pill (happy to see you) instead of vanishing."""
+        return self._eyes_wanted() and not self._focus_on()
 
     def _paint_compact(self, p: QPainter, r: QRectF):
         if self._note is not None:
@@ -1510,9 +1651,12 @@ class Island(QWidget):
         else:
             fmt = "%H:%M" if self.state.config.get("clock_24h", True) else "%I:%M"
             p.setPen(T.TEXT)
-            p.setFont(T.ui_font(9.5, QFont.Weight.DemiBold))
+            f_clock = T.ui_font(9.5, QFont.Weight.DemiBold)
+            p.setFont(f_clock)
             p.drawText(QRectF(r.left() + 16, r.top(), 80, r.height()), Qt.AlignmentFlag.AlignVCenter,
                        now.strftime(fmt))
+        left_end = r.left() + 16 + QFontMetricsF(T.ui_font(9.5, QFont.Weight.DemiBold)).horizontalAdvance(
+            now.strftime("%H:%M"))
 
         right = r.right() - 16
         wthr = self.state.weather
@@ -1541,6 +1685,12 @@ class Island(QWidget):
             p.setFont(f)
             p.drawText(QRectF(right - lw - 2, r.top(), lw + 4, r.height()),
                        Qt.AlignmentFlag.AlignVCenter, label)
+            right -= lw + 14
+        if self._pill_eyes() and self._t < 0.5:
+            # the idle eyes, still here while you hover (they squint happily)
+            cx = (left_end + right + 4) / 2
+            self._pill_eye_x = cx - r.center().x()
+            self.eyes.paint(p, QPointF(cx, cy + 0.5), 0.9, 1.0)
 
     # ---- eye reactions ---- #
     def eyes_react(self, kind: str):
@@ -1664,7 +1814,7 @@ class Island(QWidget):
             w += 8 + QFontMetricsF(f2).horizontalAdvance(n["sub"])
         if n["progress"] is not None:
             w += 12 + NOTE_BAR_W + 8 + QFontMetricsF(f2).horizontalAdvance("100")
-        cap = 470.0 if n["kind"] in ("note", "greeting") else 360.0    # your notes may be longer
+        cap = 470.0 if n["kind"] in ("note", "greeting", "memory", "game") else 360.0    # your notes may be longer
         return max(PILL_MIN_W_IDLE, min(cap, w + 14 + 6))
 
     def _paint_note(self, p: QPainter, r: QRectF):
