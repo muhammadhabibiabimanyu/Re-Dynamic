@@ -337,6 +337,9 @@ class PersonalUI:
         self.personal = Personal(self.state)
         self.personal.note.connect(lambda n: self.island.notify(**n))
         self.personal.react.connect(self.island.eyes_react)
+        self.personal.stats = self.stats
+        self.island.panel.water.set_sources(self.stats, self.personal)
+        self.island.note_clicked.connect(lambda kind: kind == "water" and self.personal.drank_water())
         self.stats.note.connect(lambda n: self.island.notify(**n))      # song memories
         self.games = GameTracker()
         self.games.played.connect(self.stats.add_game_time)
@@ -477,6 +480,7 @@ class PersonalUI:
         self._toggle("Lock visualizer", "visualizer_locked")
         self.menu.addSeparator()
         self.menu.addAction("Lyrics", self.show_lyrics)
+        self.menu.addAction("💧 I drank water", lambda: self.personal.drank_water())
         self._focus_action = self.menu.addAction("", self.focus.toggle)
         self._sync_focus_action()
         self.menu.addSeparator()

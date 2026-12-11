@@ -7,6 +7,9 @@
   shows for a few seconds (in order, looping).
 * Favorites: when a song by one of your favorite artists starts, the eyes get
   excited (sparkly star eyes with a little hop).
+* Water: every N minutes at the PC, a 💧 reminder with today's litres. Click it
+  (or "Drink" in the Water tab, or "I drank water" in the tray menu) to log a
+  cup; that also restarts the countdown. Time away from the PC doesn't count.
 """
 from __future__ import annotations
 
@@ -24,6 +27,8 @@ AWAY_AFTER = 10 * 60        # s without input before you count as "away"
 GREET_GAP = 30 * 60         # at most one greeting per half hour
 ACTIVE_WITHIN = 90          # notes only show if you touched the PC this recently
 PINK = "#FF6FA8"
+WATER = "#5CE1E6"
+WATER_RETRY = 15 * 60       # an ignored reminder comes back this much sooner
 
 
 class _LASTINPUTINFO(ctypes.Structure):
@@ -64,6 +69,15 @@ def greeting(name: str, lang: str, hour: int | None = None) -> str:
     return f"{word}, {name}" if name else word
 
 
+def litres(ml: int) -> str:
+    """1500 -> '1.5', 2000 -> '2', 750 -> '0.75'."""
+    return f"{ml / 1000:.2f}".rstrip("0").rstrip(".") or "0"
+
+
+def water_progress(ml: int, goal: int) -> str:
+    return f"{litres(ml)}/{litres(goal)} L"
+
+
 class Personal(QObject):
     note = Signal(dict)         # for Island.notify(**note)
     react = Signal(str)         # for Island.eyes_react
@@ -77,6 +91,8 @@ class Personal(QObject):
         self._last_note = time.monotonic()
         self._note_i = None
         self._fav_key = None
+        self.stats = None                                  # set by the app (glasses per day)
+        self._water_due = self._water_every()              # seconds at the PC until the next one
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(5000)
@@ -92,6 +108,7 @@ class Personal(QObject):
             self._away = False
             self.greet()                                   # you're back
         self._maybe_note(idle)
+        self._maybe_water(idle)
 
     def greet(self, force: bool = False):
         if not self.cfg.get("greet", True) and not force:
@@ -140,6 +157,67 @@ class Personal(QObject):
         self._note_i = (self._note_i + 1) % len(notes)
         self.note.emit({"kind": "note", "text": notes[self._note_i], "icon": "",
                         "color": "#C9A7FF", "seconds": 7.0})
+
+    # ---- water ---- #
+    def _water_every(self) -> int:
+        return int(self.cfg.get("water_every", 45) or 0) * 60
+
+    def _maybe_water(self, idle: float):
+        every = self._water_every()
+        if every <= 0:
+            return
+        if idle > ACTIVE_WITHIN:                        # away: the countdown waits
+            return
+        self._water_due = min(self._water_due, every) - self.timer.interval() / 1000
+        if self._water_due <= 0:
+            self.remind_water()
+
+    def _amount(self) -> tuple[int, int]:
+        """(ml today, daily goal in ml)."""
+        ml = self.stats.water_today() if self.stats is not None else 0
+        return ml, max(100, int(self.cfg.get("water_goal_ml", 2000) or 2000))
+
+    def water_due_in(self) -> int | None:
+        """Seconds at the PC until the next reminder (None: reminders are off)."""
+        return max(0, int(self._water_due)) if self._water_every() > 0 else None
+
+    def reset_water_timer(self):
+        self._water_due = self._water_every() or WATER_RETRY
+
+    def remind_water(self):
+        ml, goal = self._amount()
+        self._water_due = min(WATER_RETRY, self._water_every() or WATER_RETRY)  # until a drink is logged
+        lang = self.cfg.get("greeting_lang", "en")
+        cup = int(self.cfg.get("water_cup_ml", 250) or 250)
+        if lang == "id":
+            text = "Waktunya minum air" if ml < goal else "Minum lagi, yuk"
+            sub = f"klik kalau sudah minum {cup} ml"
+        else:
+            text = "Time for some water" if ml < goal else "Another sip?"
+            sub = f"click when you've had {cup} ml"
+        self.react.emit("blink")
+        self.note.emit({"kind": "water", "icon": "💧", "emoji": True, "color": WATER,
+                        "text": text, "sub": sub, "seconds": 12.0,
+                        "progress": min(1.0, ml / goal), "progress_text": water_progress(ml, goal)})
+
+    def drank_water(self, ml: int | None = None):
+        """A drink logged (one cup by default): count it, cheer, restart the countdown."""
+        ml = int(ml or self.cfg.get("water_cup_ml", 250) or 250)
+        before, goal = self._amount()
+        if self.stats is not None:
+            self.stats.add_water(ml)
+        total, goal = self._amount()
+        self.reset_water_timer()
+        lang = self.cfg.get("greeting_lang", "en")
+        reached = before < goal <= total
+        if reached:
+            text = "Goal reached!" if lang != "id" else "Target tercapai!"
+        else:
+            text = "Nice, stay hydrated" if lang != "id" else "Mantap, tetap terhidrasi"
+        self.react.emit("excited" if reached else "blink")
+        self.note.emit({"kind": "water", "face": "excited" if reached else "happy", "color": WATER,
+                        "text": text, "sub": f"+{ml} ml", "seconds": 4.0,
+                        "progress": min(1.0, total / goal), "progress_text": water_progress(total, goal)})
 
     # ---- favorite artists ---- #
     def _on_media(self):

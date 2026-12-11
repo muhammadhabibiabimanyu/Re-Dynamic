@@ -53,6 +53,9 @@ DEFAULT_CONFIG = {
     "favorite_artists": [],         # excited eyes when one of them plays
     "my_notes": [],                 # short messages that show now and then
     "notes_every": 30,
+    "water_every": 45,              # minutes at the PC between "drink water" reminders (0 = off)
+    "water_cup_ml": 250,            # one click on the reminder / "Drink" logs this much
+    "water_goal_ml": 2000,          # a day
     "game_summary": True,           # "Played 2h 14m" when a Steam game closes
     "song_memories": True,          # "Your 12th play this week" now and then
     "lyrics_extra": "romaji",       # Japanese lyrics: off | romaji | english | both

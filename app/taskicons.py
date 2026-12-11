@@ -7,8 +7,11 @@ The pinned shortcuts in the taskbar folder get the new .ico; their original
 icon is remembered so "off" puts everything back. Apps re-pin or update their
 shortcuts now and then (Chrome, Discord), so the check runs again later.
 
-Microsoft Store apps (Spotify, Instagram…) have no shortcut file here and keep
-their own icons.
+Some apps also get their Start menu and desktop shortcuts themed (EXTRA_APPS).
+Spotify's desktop app still announces the old Store app's ID, so its shortcuts
+get that ID too: then the taskbar links the running app and its pin to the
+shortcut (and its neon icon) instead of falling back to the exe's own icon.
+Microsoft Store apps have no shortcut file and keep their own icons.
 """
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QRectF, Qt, QTimer
+from PySide6.QtCore import QBuffer, QByteArray, QFileSystemWatcher, QIODevice, QObject, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter
 
 from .store import DATA_DIR
@@ -33,6 +36,14 @@ ICON_DIR = DATA_DIR / "taskbar_icons"
 ORIGINALS = ICON_DIR / "originals.json"
 STYLE_VERSION = 2                      # bump to redraw every icon after a style change
 SIZES = (256, 64, 48, 40, 32, 24, 20, 16)
+
+# apps themed even when not pinned: their Start menu / desktop shortcuts,
+# with the app ID (AppUserModelID) the app's window uses
+EXTRA_APPS = {"Spotify": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"}
+EXTRA_DIRS = [Path(os.path.expandvars(p)) for p in (
+    r"%APPDATA%\Microsoft\Windows\Start Menu\Programs",
+    r"%USERPROFILE%\Desktop",
+)]
 
 NEON = [QColor(c) for c in ("#5CE1E6", "#3DDBB0", "#FF6B8B", "#6E8BFF", "#C77DFF", "#FF9F5A")]
 
@@ -188,6 +199,50 @@ def write_ico(img: QImage, path: Path):
 
 
 # ---- shortcuts ---- #
+def set_app_id(path: Path, app_id: str) -> bool:
+    """Give a shortcut an AppUserModelID if it has none or another. True if changed."""
+    from comtypes import COMMETHOD, GUID, HRESULT, CoCreateInstance, IUnknown
+    from comtypes.persist import IPersistFile
+    from comtypes.shelllink import IShellLinkW, ShellLink
+    from ctypes import wintypes as W
+
+    class PKEY(ctypes.Structure):
+        _fields_ = [("fmtid", GUID), ("pid", W.DWORD)]
+
+    class PROPVARIANT(ctypes.Structure):
+        _fields_ = [("vt", ctypes.c_ushort), ("r", ctypes.c_ushort * 3),
+                    ("p", ctypes.c_void_p), ("p2", ctypes.c_void_p)]
+
+    class IPropertyStore(IUnknown):
+        _iid_ = GUID("{886d8eeb-8cf2-4446-8d02-cdba1dbdcf99}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, "GetCount", (["out"], ctypes.POINTER(W.DWORD))),
+            COMMETHOD([], HRESULT, "GetAt", (["in"], W.DWORD), (["in"], ctypes.POINTER(PKEY))),
+            COMMETHOD([], HRESULT, "GetValue", (["in"], ctypes.POINTER(PKEY)), (["in"], ctypes.POINTER(PROPVARIANT))),
+            COMMETHOD([], HRESULT, "SetValue", (["in"], ctypes.POINTER(PKEY)), (["in"], ctypes.POINTER(PROPVARIANT))),
+            COMMETHOD([], HRESULT, "Commit"),
+        ]
+
+    VT_LPWSTR = 31
+    key = PKEY(GUID("{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}"), 5)     # PKEY_AppUserModel_ID
+    link = CoCreateInstance(ShellLink._reg_clsid_, IShellLinkW)
+    pf = link.QueryInterface(IPersistFile)
+    pf.Load(str(path), 2)                                               # STGM_READWRITE
+    store = link.QueryInterface(IPropertyStore)
+    cur = PROPVARIANT()
+    store.GetValue(ctypes.byref(key), ctypes.byref(cur))
+    if cur.vt == VT_LPWSTR and cur.p and ctypes.wstring_at(cur.p) == app_id:
+        ctypes.windll.ole32.PropVariantClear(ctypes.byref(cur))
+        return False
+    ctypes.windll.ole32.PropVariantClear(ctypes.byref(cur))
+    text = ctypes.create_unicode_buffer(app_id)
+    new = PROPVARIANT(vt=VT_LPWSTR, p=ctypes.cast(text, ctypes.c_void_p).value)
+    store.SetValue(ctypes.byref(key), ctypes.byref(new))
+    store.Commit()
+    pf.Save(str(path), True)
+    return True
+
+
 def _shell():
     import comtypes.client
     return comtypes.client.CreateObject("WScript.Shell", dynamic=True)
@@ -209,6 +264,14 @@ def _refresh_icons():
         pass
 
 
+def _shortcuts() -> list[Path]:
+    """The pinned shortcuts, then the extra apps' Start menu / desktop ones."""
+    links = sorted(PINNED_DIR.glob("*.lnk"))
+    for d in EXTRA_DIRS:
+        links += [d / f"{name}.lnk" for name in EXTRA_APPS if (d / f"{name}.lnk").exists()]
+    return links
+
+
 def apply_all() -> list[str]:
     """Theme every pinned shortcut that isn't themed yet. Returns the changed names."""
     ICON_DIR.mkdir(parents=True, exist_ok=True)
@@ -216,8 +279,10 @@ def apply_all() -> list[str]:
     colors = originals.setdefault("_colors", {})    # each app keeps its neon color
     sh = _shell()
     changed = []
-    for lnk in sorted(PINNED_DIR.glob("*.lnk")):
+    for lnk in _shortcuts():
         try:
+            if lnk.stem in EXTRA_APPS and set_app_id(lnk, EXTRA_APPS[lnk.stem]):
+                changed.append(f"{lnk.stem} (app ID)")
             sc = sh.CreateShortcut(str(lnk))
             current = sc.IconLocation or ""
             ico = ICON_DIR / f"{lnk.stem}.v{STYLE_VERSION}.ico"
@@ -255,7 +320,7 @@ def restore_all() -> list[str]:
     originals = _load_originals()
     sh = _shell()
     changed = []
-    for lnk in sorted(PINNED_DIR.glob("*.lnk")):
+    for lnk in _shortcuts():
         try:
             sc = sh.CreateShortcut(str(lnk))
             if (sc.IconLocation or "").lower().startswith(str(ICON_DIR).lower()) and lnk.name in originals:
@@ -280,6 +345,11 @@ class TaskbarIcons(QObject):
         self.timer.timeout.connect(self.sync)
         self.timer.start(10 * 60 * 1000)               # apps update their shortcuts now and then
         QTimer.singleShot(5000, self.sync)
+        # a newly pinned app gets its neon icon within seconds, not at the next check
+        self.soon = QTimer(self, singleShot=True, interval=2000)
+        self.soon.timeout.connect(self.sync)
+        self.watch = QFileSystemWatcher([str(PINNED_DIR)], self)
+        self.watch.directoryChanged.connect(lambda _: self.soon.start())
 
     def sync(self):
         try:

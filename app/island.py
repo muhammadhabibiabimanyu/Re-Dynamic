@@ -42,8 +42,9 @@ FACE_H_ATTACHED = 26
 FACE_H_FLOAT = 24
 # expanded size per tab: Home, Assignments, Lyrics (bigger)
 EXPANDED_SIZE = {0: (648, 292), 1: (648, 348), 2: (780, 452), 3: (648, 352),   # + Stats
-                 4: (648, 352)}                                                  # + Games
+                 4: (648, 352), 5: (648, 372)}                                   # + Games, Water
 ICON_GAMES = ""
+ICON_WATER = "\uEB42"
 ICON_STATS = ""
 ICON_LYRICS = ""
 PAD = 18
@@ -166,7 +167,7 @@ class TabButton(QAbstractButton):
 
     def _resize(self):
         w = QFontMetricsF(T.ui_font(9, QFont.Weight.DemiBold)).horizontalAdvance(self.label)
-        self.setFixedWidth(int(w + 46))
+        self.setFixedWidth(int(w + 40))
 
     def enterEvent(self, e):
         self._hover = True
@@ -191,9 +192,9 @@ class TabButton(QAbstractButton):
         color = T.TEXT if self.isChecked() else T.TEXT_DIM
         p.setPen(color)
         p.setFont(T.icon_font(9.5))
-        p.drawText(QRectF(12, 0, 16, r.height()), Qt.AlignmentFlag.AlignVCenter, self.glyph)
+        p.drawText(QRectF(11, 0, 16, r.height()), Qt.AlignmentFlag.AlignVCenter, self.glyph)
         p.setFont(T.ui_font(9, QFont.Weight.DemiBold))
-        p.drawText(QRectF(32, 0, r.width() - 32, r.height()), Qt.AlignmentFlag.AlignVCenter, self.label)
+        p.drawText(QRectF(29, 0, r.width() - 29, r.height()), Qt.AlignmentFlag.AlignVCenter, self.label)
 
 
 class CheckCircle(QAbstractButton):
@@ -809,6 +810,8 @@ class Panel(QWidget):
         self.tab_stats.clicked.connect(lambda: self.set_tab(3))
         self.tab_games = TabButton(ICON_GAMES, "Games", self)
         self.tab_games.clicked.connect(lambda: self.set_tab(4))
+        self.tab_water = TabButton(ICON_WATER, "Water", self)
+        self.tab_water.clicked.connect(lambda: self.set_tab(5))
         self.tab_home.setChecked(True)
         self.tab_home.clicked.connect(lambda: self.set_tab(0))
         self.tab_tasks.clicked.connect(lambda: self.set_tab(1))
@@ -821,6 +824,7 @@ class Panel(QWidget):
         header.addWidget(self.tab_lyrics)
         header.addWidget(self.tab_stats)
         header.addWidget(self.tab_games)
+        header.addWidget(self.tab_water)
         header.addSpacing(8)
         header.addWidget(self.next_due, 1)      # takes the spare room; cut with … when tight
         header.addSpacing(6)
@@ -854,6 +858,9 @@ class Panel(QWidget):
         from .games_page import GamesPage
         self.games = GamesPage(state, self.stack)
         self.stack.addWidget(self.games)
+        from .water_page import WaterPage
+        self.water = WaterPage(state, self.stack)
+        self.stack.addWidget(self.water)
         root.addWidget(self.stack, 1)
 
         state.tasks_changed.connect(self._update_header)
@@ -865,6 +872,7 @@ class Panel(QWidget):
         self.tab_lyrics.setChecked(index == 2)
         self.tab_stats.setChecked(index == 3)
         self.tab_games.setChecked(index == 4)
+        self.tab_water.setChecked(index == 5)
         self.stack.setCurrentIndex(index)
         self.tab_changed.emit(index)
 
@@ -884,6 +892,8 @@ class Panel(QWidget):
 # The island window
 # --------------------------------------------------------------------------- #
 class Island(QWidget):
+    note_clicked = Signal(str)          # a clickable notification (the water reminder)
+
     def __init__(self, state, media_service):
         super().__init__(None)
         self.state = state
@@ -1457,7 +1467,8 @@ class Island(QWidget):
             if not self._hovering:
                 self._hovering = True
                 self._update_minimized()
-            if not click_mode:
+            waiting_click = self._note is not None and self._note["kind"] == "water"
+            if not click_mode and not waiting_click:
                 self._in_since = self._in_since or now
                 delay = int(self.cfg.get("island_hover_ms", 200)) / 1000
                 if now - self._in_since >= delay:
@@ -1473,6 +1484,10 @@ class Island(QWidget):
             self._update_minimized()
 
     def mousePressEvent(self, e):
+        if (not self._expanded and self._note is not None and self._note["kind"] == "water"
+                and self._note.get("face") is None and self.pill_rect().contains(e.position())):
+            self.note_clicked.emit("water")          # "I drank it": logged, not opened
+            return
         if not self._expanded and self._hover_zone().contains(e.position()):
             self.expand()
 
@@ -1780,7 +1795,7 @@ class Island(QWidget):
     def notify(self, kind: str, text: str, icon: str = "", sub: str = "",
                color: QColor | None = None, seconds: float = 4.0,
                progress: float | None = None, emoji: bool = False, queue: bool = True,
-               face: str | None = None):
+               face: str | None = None, progress_text: str | None = None):
         """Show a short message in the pill, e.g. volume, a reminder or a rain alert.
 
         A newer message of the same kind updates the one on screen in place.
@@ -1789,11 +1804,11 @@ class Island(QWidget):
             if queue:       # show it once the island is closed again
                 self._queued[kind] = dict(kind=kind, text=text, icon=icon, sub=sub, color=color,
                                           seconds=seconds, progress=progress, emoji=emoji,
-                                          face=face)
+                                          face=face, progress_text=progress_text)
             return
         self._note = {"kind": kind, "text": text, "icon": icon, "sub": sub, "emoji": emoji,
                       "color": QColor(color) if color is not None else QColor(self.state.colors[0]),
-                      "progress": progress, "face": face}
+                      "progress": progress, "face": face, "progress_text": progress_text}
         self._note_timer.start(int(seconds * 1000))
         if face:                       # the eyes in the pill keep moving (sparkle, hop)
             self._note_anim.start(33)
@@ -1827,8 +1842,8 @@ class Island(QWidget):
         if n["sub"]:
             w += 8 + QFontMetricsF(f2).horizontalAdvance(n["sub"])
         if n["progress"] is not None:
-            w += 12 + NOTE_BAR_W + 8 + QFontMetricsF(f2).horizontalAdvance("100")
-        cap = 470.0 if n["kind"] in ("note", "greeting", "memory", "game") else 360.0    # your notes may be longer
+            w += 12 + NOTE_BAR_W + 8 + QFontMetricsF(f2).horizontalAdvance(n.get("progress_text") or "100")
+        cap = 470.0 if n["kind"] in ("note", "greeting", "memory", "game", "water") else 360.0    # your notes may be longer
         return max(PILL_MIN_W_IDLE, min(cap, w + 14 + 6))
 
     def _paint_note(self, p: QPainter, r: QRectF):
@@ -1856,9 +1871,9 @@ class Island(QWidget):
         if n["progress"] is not None:
             # level bar + number at the right (volume)
             val = max(0.0, min(1.0, float(n["progress"])))
-            num = f"{round(val * 100)}"
+            num = n.get("progress_text") or f"{round(val * 100)}"
             p.setFont(f2)
-            nw = QFontMetricsF(f2).horizontalAdvance("100")
+            nw = QFontMetricsF(f2).horizontalAdvance(n.get("progress_text") or "100")
             p.setPen(T.TEXT_DIM)
             p.drawText(QRectF(right - nw, r.top(), nw, r.height()),
                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, num)

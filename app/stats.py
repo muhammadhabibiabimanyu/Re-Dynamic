@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import random
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QColor
@@ -177,6 +177,46 @@ class Stats(QObject):
         self._last_memory = time.monotonic()
         self.note.emit({"kind": "memory", "text": text, "sub": title, "icon": T.ICON_MUSIC,
                         "color": QColor(self.state.colors[0]).lighter(130), "seconds": 5.0})
+
+    # ---- water ---- #
+    def water_today(self) -> int:
+        """Millilitres logged today."""
+        return int(self.days.get(_today(), {}).get("water_ml", 0))
+
+    def add_water(self, ml: int) -> int:
+        day = self._day()
+        day["water_ml"] = day.get("water_ml", 0) + int(ml)
+        day.setdefault("water_log", []).append([datetime.now().strftime("%H:%M"), int(ml)])
+        self._water_saved()
+        return day["water_ml"]
+
+    def undo_water(self) -> int:
+        """Take back today's last drink (a mis-click). Returns today's new total."""
+        day = self.days.get(_today())
+        if day and day.get("water_log"):
+            _t, ml = day["water_log"].pop()
+            day["water_ml"] = max(0, day.get("water_ml", 0) - ml)
+            self._water_saved()
+        return self.water_today()
+
+    def _water_saved(self):
+        self._dirty = True
+        self.save(force=True)
+        self.changed.emit()
+
+    def water_summary(self, goal_ml: int) -> dict:
+        days = self._last_days(7)[::-1]                  # oldest first, today last
+        per_day = [(d, int(self.days.get(d, {}).get("water_ml", 0))) for d in days]
+        streak = 0                         # days in a row at the goal (today counts once it's met)
+        for d, ml in reversed(per_day):
+            if ml >= goal_ml:
+                streak += 1
+            elif d != _today():
+                break
+        today = self.days.get(_today(), {})
+        return {"today": int(today.get("water_ml", 0)), "log": list(today.get("water_log", [])),
+                "per_day": per_day, "streak": streak,
+                "met": sum(1 for _d, ml in per_day if ml >= goal_ml)}
 
     # ---- games ---- #
     def add_game_time(self, name: str, secs: float):

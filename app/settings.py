@@ -141,6 +141,10 @@ class SettingsWindow(QDialog):
         self._combo(card, "Japanese lyrics", "Extra line under each lyric line", "lyrics_extra",
                     [("Romaji", "romaji"), ("English", "english"), ("Romaji + English", "both"),
                      ("Off", "off")])
+        water = QPushButton("Remind me now")
+        water.clicked.connect(lambda: self.ui.personal.remind_water())
+        self._row(card, "Water reminder", "Cup size, timer and daily goal are in the island's "
+                  "Water tab", water)
         note = QPushButton("Show one now")
         note.clicked.connect(lambda: self.ui.personal.show_note())
         self._row(card, "Try a note", "Shows the next one on the island", note, last=True)
