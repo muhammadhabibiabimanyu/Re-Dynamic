@@ -42,7 +42,7 @@ FACE_H_ATTACHED = 26
 FACE_H_FLOAT = 24
 # expanded size per tab: Home, Assignments, Lyrics (bigger)
 EXPANDED_SIZE = {0: (648, 292), 1: (648, 348), 2: (780, 452), 3: (648, 352),   # + Stats
-                 4: (648, 352), 5: (648, 372)}                                   # + Games, Water
+                 4: (648, 352), 5: (648, 400)}                                   # + Games, Water
 ICON_GAMES = ""
 ICON_WATER = "\uEB42"
 ICON_STATS = ""

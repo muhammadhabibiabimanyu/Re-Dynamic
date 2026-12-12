@@ -160,7 +160,9 @@ class Personal(QObject):
 
     # ---- water ---- #
     def _water_every(self) -> int:
-        return int(self.cfg.get("water_every", 45) or 0) * 60
+        if not self.cfg.get("water_on", True):
+            return 0
+        return max(1, int(self.cfg.get("water_every", 45) or 45)) * 60
 
     def _maybe_water(self, idle: float):
         every = self._water_every()
@@ -196,6 +198,8 @@ class Personal(QObject):
             text = "Time for some water" if ml < goal else "Another sip?"
             sub = f"click when you've had {cup} ml"
         self.react.emit("blink")
+        from .sounds import play
+        play(self.cfg.get("water_sound", "drop"))
         self.note.emit({"kind": "water", "icon": "💧", "emoji": True, "color": WATER,
                         "text": text, "sub": sub, "seconds": 12.0,
                         "progress": min(1.0, ml / goal), "progress_text": water_progress(ml, goal)})

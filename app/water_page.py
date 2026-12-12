@@ -2,6 +2,7 @@
 your cup size, the reminder timer, the daily goal and the last 7 days."""
 from __future__ import annotations
 
+import re
 from datetime import date
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
@@ -11,13 +12,13 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QButtonGroup, QGridLayout, QHBo
 
 from . import theme as T
 from .personal import litres
+from .sounds import SOUNDS, play
 
 WATER = QColor("#5CE1E6")
 DIM = QColor(255, 255, 255, 120)
 CARD = QColor(255, 255, 255, 14)
 
 CUPS = (200, 250, 330, 500)               # ml
-TIMERS = (0, 30, 45, 60, 90)              # minutes (0 = off)
 
 QSS = """
 QLabel { color: rgba(255,255,255,140); }
@@ -29,6 +30,12 @@ QPushButton#chip {
 }
 QPushButton#chip:hover { background: rgba(255,255,255,28); }
 QPushButton#chip:checked { background: #5CE1E6; color: #0B0B10; }
+QPushButton#step {
+    background: rgba(255,255,255,14); color: #F5F5F7; border: none;
+    border-radius: 11px; min-width: 24px; max-width: 24px; min-height: 22px;
+}
+QPushButton#step:hover { background: rgba(255,255,255,30); }
+QPushButton#step:disabled, QSpinBox:disabled { color: rgba(255,255,255,60); }
 QPushButton#drink {
     background: #5CE1E6; color: #0B0B10; border: none; border-radius: 17px;
     padding: 0 18px; min-height: 34px;
@@ -101,6 +108,145 @@ class Chips(QWidget):
     def _pick(self, v: int):
         self.set_value(v)
         self.picked.emit(v)
+
+
+def fmt_interval(m: int) -> str:
+    """45 -> '45 min', 90 -> '1h 30m', 120 -> '2h'."""
+    if m < 60:
+        return f"{m} min"
+    return f"{m // 60}h {m % 60}m" if m % 60 else f"{m // 60}h"
+
+
+def parse_interval(text: str) -> int | None:
+    """'45', '45m', '1h30', '1h 30m', '1:30', '1.5h', '2 jam' -> minutes."""
+    t = text.strip().lower().replace("min", "m").replace("jam", "h").replace("menit", "m")
+    if not t:
+        return None
+    if m := re.fullmatch(r"(\d+):(\d{1,2})", t):
+        return int(m[1]) * 60 + int(m[2])
+    if m := re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*h(?:\s*(\d+)\s*m?)?", t):
+        return round(float(m[1].replace(",", ".")) * 60) + int(m[2] or 0)
+    if m := re.fullmatch(r"(\d+)\s*m?", t):
+        return int(m[1])
+    return None
+
+
+class IntervalSpin(QSpinBox):
+    """Minutes shown as '45 min' / '1h 30m'; type it any way you like."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setRange(1, 600)
+        self.setSingleStep(5)
+        self.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setKeyboardTracking(False)
+        self.setFixedWidth(84)
+        self.setToolTip("Type it yourself: 20, 45m, 1h30, 1:15 … or scroll")
+
+    def textFromValue(self, v: int) -> str:
+        return fmt_interval(v)
+
+    def valueFromText(self, text: str) -> int:
+        v = parse_interval(text)
+        return self.value() if v is None else max(self.minimum(), min(self.maximum(), v))
+
+    def validate(self, text, pos):
+        from PySide6.QtGui import QValidator
+        if parse_interval(text) is not None:
+            return QValidator.State.Acceptable, text, pos
+        if re.fullmatch(r"[\d\s:.,hmjaenit]*", text.lower()):
+            return QValidator.State.Intermediate, text, pos
+        return QValidator.State.Invalid, text, pos
+
+
+class Interval(QWidget):
+    """On/off, then − [1h 30m] + : how long between water reminders."""
+    changed = Signal(bool, int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(3)
+        self.on = QPushButton("On", self)
+        self.on.setObjectName("chip")
+        self.on.setCheckable(True)
+        self.on.setFont(T.ui_font(8.5, QFont.Weight.DemiBold))
+        self.on.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.on.setFixedWidth(40)
+        self.on.toggled.connect(self._emit)
+        self.minus = QPushButton("−", self)
+        self.plus = QPushButton("+", self)
+        self.spin = IntervalSpin(self)
+        self.spin.setFont(T.ui_font(8.5, QFont.Weight.DemiBold))
+        self.spin.valueChanged.connect(self._emit)
+        for b, d in ((self.minus, -1), (self.plus, 1)):
+            b.setObjectName("step")
+            b.setFont(T.ui_font(10, QFont.Weight.DemiBold))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setAutoRepeat(True)
+            b.clicked.connect(lambda _=False, d=d: self._step(d))
+        lay.addWidget(self.on)
+        lay.addSpacing(6)
+        lay.addWidget(self.minus)
+        lay.addWidget(self.spin)
+        lay.addWidget(self.plus)
+        lay.addStretch(1)
+
+    def _step(self, d: int):
+        v = self.spin.value()
+        step = 5 if v < 60 or (v == 60 and d < 0) else 15      # finer steps under an hour
+        self.spin.setValue(max(1, (v // step + (1 if d > 0 else (-1 if v % step == 0 else 0))) * step))
+
+    def set_value(self, on: bool, minutes: int):
+        for w in (self.on, self.spin):
+            w.blockSignals(True)
+        self.on.setChecked(on)
+        self.on.setText("On" if on else "Off")
+        self.spin.setValue(minutes)
+        for w in (self.on, self.spin):
+            w.blockSignals(False)
+        for w in (self.minus, self.spin, self.plus):
+            w.setEnabled(on)
+
+    def _emit(self, *_):
+        on = self.on.isChecked()
+        self.set_value(on, self.spin.value())
+        self.changed.emit(on, self.spin.value())
+
+
+class SoundChips(QWidget):
+    """Off / Drop / Chime / Bubbles: picking one plays it."""
+    picked = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(3)
+        self.chips = {}
+        for key, label in (("off", "Off"), *SOUNDS.items()):
+            b = QPushButton(label, self)
+            b.setObjectName("chip")
+            b.setCheckable(True)
+            b.setFont(T.ui_font(8.5, QFont.Weight.DemiBold))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setToolTip("No sound" if key == "off" else "Click to hear it")
+            b.clicked.connect(lambda _=False, k=key: self._pick(k))
+            lay.addWidget(b)
+            self.chips[key] = b
+        lay.addStretch(1)
+
+    def set_value(self, key: str):
+        key = key if key in self.chips else "drop"
+        for k, b in self.chips.items():
+            b.setChecked(k == key)
+
+    def _pick(self, key: str):
+        self.set_value(key)
+        play(key)                                    # a preview
+        self.picked.emit(key)
 
 
 class Ring(QWidget):
@@ -249,14 +395,15 @@ class WaterPage(QWidget):
         grid.setVerticalSpacing(8)
         self.cup = Chips(CUPS, lambda v: f"{v}", 50, 1500, 10, " ml", opts)
         self.cup.picked.connect(lambda v: self._set("water_cup_ml", v))
-        self.timer_chips = Chips(TIMERS, lambda v: "Off" if v == 0 else f"{v}m", 0, 240, 5, " min", opts)
-        self.timer_chips.spin.setSpecialValueText("Off")
-        self.timer_chips.picked.connect(self._set_timer)
+        self.interval = Interval(opts)
+        self.interval.changed.connect(self._set_timer)
+        self.sound = SoundChips(opts)
+        self.sound.picked.connect(lambda k: self._set("water_sound", k))
         self.goal = Chips((1500, 2000, 2500, 3000), lambda v: f"{litres(v)} L", 250, 6000, 250, " ml",
                           opts)
         self.goal.picked.connect(lambda v: self._set("water_goal_ml", v))
-        for i, (label, w) in enumerate((("Cup size", self.cup), ("Remind every", self.timer_chips),
-                                        ("Daily goal", self.goal))):
+        for i, (label, w) in enumerate((("Cup size", self.cup), ("Remind every", self.interval),
+                                        ("Sound", self.sound), ("Daily goal", self.goal))):
             lab = QLabel(label, opts)
             lab.setObjectName("row")
             lab.setFont(T.ui_font(9, QFont.Weight.DemiBold))
@@ -265,7 +412,7 @@ class WaterPage(QWidget):
         self.next = QLabel(opts)
         self.next.setObjectName("hint")
         self.next.setFont(T.ui_font(8))
-        grid.addWidget(self.next, 3, 0, 1, 2)
+        grid.addWidget(self.next, 4, 0, 1, 2)
         right.addWidget(opts)
 
         week = _Card(self)
@@ -305,7 +452,8 @@ class WaterPage(QWidget):
             self.cfg.set(key, value)
         self.refresh()
 
-    def _set_timer(self, minutes: int):
+    def _set_timer(self, on: bool, minutes: int):
+        self._set("water_on", on)
         self._set("water_every", minutes)
         if self.personal is not None:
             self.personal.reset_water_timer()
@@ -325,10 +473,11 @@ class WaterPage(QWidget):
     def refresh(self):
         cup = int(self.cfg.get("water_cup_ml", 250))
         goal = int(self.cfg.get("water_goal_ml", 2000))
-        every = int(self.cfg.get("water_every", 45))
+        every = max(1, int(self.cfg.get("water_every", 45) or 45))
         self.cup.set_value(cup)
-        self.timer_chips.set_value(every)
+        self.interval.set_value(bool(self.cfg.get("water_on", True)), every)
         self.goal.set_value(goal)
+        self.sound.set_value(self.cfg.get("water_sound", "drop"))
         self.drink.setText(f"＋  Drink {cup} ml")
         s = self.stats.water_summary(goal) if self.stats is not None else \
             {"today": 0, "log": [], "per_day": [], "streak": 0, "met": 0}
@@ -341,7 +490,7 @@ class WaterPage(QWidget):
         self.undo.setEnabled(bool(s["log"]))
         due = self.personal.water_due_in() if self.personal is not None else None
         if due is None:
-            self.next.setText("Reminders are off")
+            self.next.setText("Reminders are off · you can still log drinks")
         else:
             self.next.setText(f"Next reminder in {_minutes(due)} of time at the PC")
         bits = [f"Last 7 days · goal met {s['met']} of 7"]

@@ -53,7 +53,9 @@ DEFAULT_CONFIG = {
     "favorite_artists": [],         # excited eyes when one of them plays
     "my_notes": [],                 # short messages that show now and then
     "notes_every": 30,
-    "water_every": 45,              # minutes at the PC between "drink water" reminders (0 = off)
+    "water_on": True,               # "drink water" reminders
+    "water_every": 45,              # minutes at the PC between them (you set it in the Water tab)
+    "water_sound": "drop",          # played with the reminder: drop | chime | bubbles | off
     "water_cup_ml": 250,            # one click on the reminder / "Drink" logs this much
     "water_goal_ml": 2000,          # a day
     "game_summary": True,           # "Played 2h 14m" when a Steam game closes
