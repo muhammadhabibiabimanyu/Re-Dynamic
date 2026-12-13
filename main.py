@@ -251,19 +251,28 @@ class PersonalUI:
         self.sysinfo = SysInfo()
         self.sidebar = Sidebar(self.state, self.sysinfo, self.media)
         self.sysinfo.start()
+        from app.topbar import TopBar
+        self.topbar = TopBar(self.state, self.sysinfo)
+        self.topbar.settings_callback = self.open_settings
+        self.topbar.own_windows = {int(self.island.winId()), int(self.sidebar.winId())}
+        self.island.topbar = self.topbar
         self.wallpaper = WallpaperWatcher()
         self.wallpaper.changed.connect(self._on_wallpaper)
         self.wallpaper.check()              # ~20 ms: the island appears in the right colors
 
+        self._fullscreen = False
+        self._show_topbar()
         if self.config.get("show_island"):
             self.island.show()
-        self._fullscreen = False
+            self.island.raise_()
         self._show_sidebar()
         self._register_hotkey()
         app.aboutToQuit.connect(self.shutdown)
         app.screenAdded.connect(lambda *_: self._after_display_change())
         scr = app.primaryScreen()
         scr.geometryChanged.connect(lambda *_: self._after_display_change())
+        # a bar docked at the top (Seelen UI's toolbar, a top taskbar) appearing or going away
+        scr.availableGeometryChanged.connect(lambda *_: QTimer.singleShot(300, self._after_work_area))
         scr.logicalDotsPerInchChanged.connect(lambda *_: self._after_display_change())
 
     def start_rest(self, preload):
@@ -382,6 +391,9 @@ class PersonalUI:
             "show_sidebar": lambda _: self._show_sidebar(),
             "sidebar_side": lambda _: self.sidebar.place(),
             "sidebar_style": lambda _: self.sidebar.place(),
+            "topbar": lambda _: self._show_topbar(),
+            "frosted": lambda _: (self.island.apply_settings(), self.topbar.update(),
+                                  self.sidebar.update(), self.visualizer.apply_look()),
             "sidebar_on_top": lambda _: (self.sidebar.apply_settings(), self._show_sidebar()),
             "sidebar_show_ip": lambda _: self.sidebar.update(),
             "sidebar_avatar": lambda _: self.sidebar.reload_avatar(),
@@ -398,6 +410,7 @@ class PersonalUI:
             "city": lambda _: self.weather.refresh(),
             "temperature_unit": lambda _: self.weather.refresh(),
             "island_attached": island,
+            "island_shape": island,
             "island_minimize": island,
             "island_peek": island,
             "island_open": island,
@@ -606,7 +619,7 @@ class PersonalUI:
 
     # ---- full-screen handling ---- #
     def _check_fullscreen(self, force: bool = False):
-        own = ({int(self.island.winId()), int(self.sidebar.winId())} |
+        own = ({int(self.island.winId()), int(self.sidebar.winId()), int(self.topbar.winId())} |
                {int(v.winId()) for v in self.visualizers})
         fs = bool(self.config.get("hide_in_fullscreen")) and foreground_is_fullscreen(own)
         if fs == self._fullscreen and not force:
@@ -615,17 +628,25 @@ class PersonalUI:
         self._fullscreen = fs
         if fs:
             self.island.hide()
+            self.topbar.hide()
             if self.config.get("visualizer_on_top"):
                 for v in self.visualizers:
                     v.hide()
             self._show_sidebar()
         else:
+            self._show_topbar()
             if self.config.get("show_island"):
                 self.island.show()
             self._show_visualizers()
             self._show_sidebar()
             self._after_display_change()
             QTimer.singleShot(1500, self.island._flush_queued)   # e.g. "Played 2h 14m"
+
+    def _after_work_area(self):
+        self.island.place()
+        self.sidebar.place()
+        if self.topbar.isVisible():
+            self.topbar.place()
 
     def _after_display_change(self):
         """Games often change resolution/scaling on the way out: re-place and
@@ -666,7 +687,19 @@ class PersonalUI:
         hidden = self._fullscreen and self.config.get("sidebar_on_top", False)
         visible = on and not hidden
         self.sidebar.setVisible(visible)
-        self.sysinfo.active = visible
+        self.sysinfo.active = visible or self.topbar.isVisible()
+
+    def _show_topbar(self):
+        """The top bar per Settings (hidden while a game is full screen)."""
+        on = bool(self.config.get("topbar", True)) and not self._fullscreen
+        if on and not self.topbar.isVisible():
+            self.topbar.show()
+        elif not on and self.topbar.isVisible():
+            self.topbar.hide()
+        from app.topbar import BAR_H
+        self.sidebar.top_inset = BAR_H if self.config.get("topbar", True) else 0
+        self.sysinfo.active = self.sidebar.isVisible() or self.topbar.isVisible()
+        QTimer.singleShot(400, self._after_work_area)
 
     def shutdown(self):
         for name in ("sysinfo", "audio", "discord", "recognizer", "media", "weather", "volume",

@@ -17,12 +17,15 @@ import sys
 
 from . import theme as T
 from .due_picker import DueChip
+from . import glass
 from .eyes import Eyes
 from .store import parse_due, reached_stages
 
 TOP_GAP = 8          # distance from the top of the screen
 MARGIN = 24          # room around the pill for the bounce animation
 COMPACT_H = 32
+PILL_H = 24          # "pill" shape: level with the top bar's chips (centred 16 px down)
+PILL_GAP = 4
 PILL_PAD_L = 6       # music pill: art inset
 PILL_PAD_R = 12
 PILL_ART = 20
@@ -997,8 +1000,25 @@ class Island(QWidget):
 
     # ---- settings ---- #
     @property
+    def shape(self) -> str:
+        """notch (glued to the top edge), float (rounded, a little below it) or
+        pill (small, level with the top bar's chips)."""
+        s = self.cfg.get("island_shape")
+        if s in ("notch", "float", "pill"):
+            return s
+        return "notch" if self.cfg.get("island_attached", True) else "float"
+
+    @property
     def attached(self) -> bool:
-        return bool(self.cfg.get("island_attached", True))
+        return self.shape == "notch"
+
+    @property
+    def pill(self) -> bool:
+        return self.shape == "pill"
+
+    @property
+    def compact_h(self) -> float:
+        return PILL_H if self.pill else COMPACT_H
 
     @property
     def minimize(self) -> bool:
@@ -1008,7 +1028,9 @@ class Island(QWidget):
         return bool(self.cfg.get("island_minimize", True)) and not playing
 
     def gap(self) -> float:
-        return 0.0 if self.attached else float(TOP_GAP)
+        if self.attached:
+            return 0.0
+        return float(PILL_GAP if self.pill else TOP_GAP)
 
     def apply_settings(self):
         """Called by the Settings window after any island option changes."""
@@ -1077,8 +1099,16 @@ class Island(QWidget):
 
     # ---- geometry ---- #
     def place(self):
-        screen = QApplication.primaryScreen().geometry()
-        self.move(screen.center().x() - self.width() // 2, screen.top())
+        """Centered at the top of the screen, just under any bar docked there
+        (a taskbar moved to the top, Seelen UI's toolbar…)."""
+        scr = QApplication.primaryScreen()
+        screen, avail = scr.geometry(), scr.availableGeometry()
+        bar = getattr(self, "topbar", None)
+        ours = bar.reserved if bar is not None and bar.isVisible() else 0     # we sit inside our own bar
+        top = avail.top() - ours
+        if not screen.top() <= top < screen.top() + screen.height() // 4:
+            top = screen.top()
+        self.move(screen.center().x() - self.width() // 2, top)
 
     def _base_size(self) -> tuple[float, float]:
         m = self._m
@@ -1088,7 +1118,7 @@ class Island(QWidget):
         min_w = MIN_W + (FACE_W - MIN_W) * f
         min_h = min_h + (face_h - min_h) * f
         return (self._compact_w + (min_w - self._compact_w) * m,
-                COMPACT_H + (min_h - COMPACT_H) * m)
+                self.compact_h + (min_h - self.compact_h) * m)
 
     def pill_rect(self) -> QRectF:
         t = self._t
@@ -1099,7 +1129,7 @@ class Island(QWidget):
 
     def _radius(self, r: QRectF) -> float:
         t = max(0.0, min(1.0, self._t))
-        start = 13.0 if self.attached else COMPACT_H / 2
+        start = 13.0 if self.attached else self.compact_h / 2
         rad = start + (30 - start) * t
         return min(rad, r.height() / 2) if not self.attached else rad
 
@@ -1339,7 +1369,10 @@ class Island(QWidget):
 
     # ---- background matching what's behind ---- #
     def _bg_mode(self) -> str:
-        return self.cfg.get("island_bg", "behind")
+        mode = self.cfg.get("island_bg", "behind")
+        if mode == "behind" and glass.frosted(self.cfg) and self.blur:
+            return "wallpaper"     # the real blur already shows what's behind: skip the screen grabs
+        return mode
 
     def _island_bg(self) -> QColor:
         if self._bg_mode() == "behind" and self._behind_bg is not None:
@@ -1505,14 +1538,26 @@ class Island(QWidget):
         self._update_region(r, rad)
         p.setPen(Qt.PenStyle.NoPen)
         bg = self._island_bg()                  # matches what's behind, the wallpaper, or black
-        bg.setAlphaF(max(0.3, min(1.0, float(self.cfg.get("island_opacity", 70)) / 100)))
+        opacity = max(0.3, min(1.0, float(self.cfg.get("island_opacity", 70)) / 100))
+        frost = glass.frosted(self.cfg) and self.blur
+        t = max(0.0, min(1.0, self._t))
+        tint = min(opacity, glass.TINT + (glass.OPEN_TINT - glass.TINT) * t)
+        bg.setAlphaF(tint if frost else opacity)
         p.setBrush(bg)
         p.drawPath(path)
+        if frost:
+            glass.fill_gaps(p, path, self._blur_rects(r, rad), self.devicePixelRatioF(), bg, tint)
+            glass.sheen(p, path, r)
         # hairline edge (skip the top when it's glued to the screen edge)
         p.save()
         if self.attached:
             p.setClipRect(QRectF(0, r.top() + 1.5, self.width(), self.height()))
-        p.setPen(QPen(QColor(255, 255, 255, 20), 1))
+        # the pill gets the top bar chips' brighter edge while it's small
+        edge = 20 + round(13 * max(0.0, 1.0 - self._t * 3)) if self.pill else 20
+        if frost:
+            p.setPen(glass.rim_pen(r, 92 if self._t < 0.5 else 70))
+        else:
+            p.setPen(QPen(QColor(255, 255, 255, edge), 1))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
         p.restore()

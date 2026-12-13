@@ -15,6 +15,7 @@ from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QPainter, QPain
                            QPixmap)
 from PySide6.QtWidgets import QApplication, QWidget
 
+from . import glass
 from . import theme as T
 from .sysinfo import account_picture
 
@@ -38,6 +39,7 @@ DESKTOP_CLASSES = {"WorkerW", "Progman"}
 
 W = 272
 PAD = 20
+SIDEBAR_TINT = 0.56   # frosted: a little more tint than the island, for all the small text
 CYAN, TEAL, PINK = QColor("#5CE1E6"), QColor("#3DDBB0"), QColor("#FF6B8B")
 BLUE, PURPLE, ORANGE = QColor("#6E8BFF"), QColor("#C77DFF"), QColor("#FF9F5A")
 TEXT = QColor(245, 245, 247)
@@ -118,15 +120,18 @@ class Sidebar(QWidget):
         geo = scr.availableGeometry()
         if self._full():
             # a full-height panel docked to the screen edge, like its own window
-            self.setFixedSize(W, geo.height())
+            inset = getattr(self, "top_inset", 0)       # below the top bar's chips
+            self.setFixedSize(W, geo.height() - inset)
             x = geo.left() if self._on_left() else geo.right() + 1 - W
-            self.move(x, geo.top())
+            self.move(x, geo.top() + inset)
         else:
-            # a floating rounded card, centred on the edge
-            h = min(self._content_height(), geo.height() - 28)
+            # a floating rounded card, centred on the edge (below the top bar's chips)
+            inset = getattr(self, "top_inset", 0)
+            room = geo.height() - inset
+            h = min(self._content_height(), room - 28)
             self.setFixedSize(W, h)
             x = geo.left() + 14 if self._on_left() else geo.right() - 14 - W
-            self.move(x, geo.top() + (geo.height() - h) // 2)
+            self.move(x, geo.top() + inset + (room - h) // 2)
         self.update()
 
     def _full(self) -> bool:
@@ -274,18 +279,39 @@ class Sidebar(QWidget):
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         self._hits = []
         bg = self.state.island_bg()
+        frost = glass.frosted(self.cfg)
         if self._full():
-            bg.setAlphaF(1.0)  # solid, so desktop widgets behind it don't show through
+            # frosted: tint over real blur; solid otherwise, so desktop widgets don't show through
+            bg.setAlphaF(SIDEBAR_TINT if frost else 1.0)
             p.fillRect(self.rect(), bg)
+            if frost:
+                shape = QPainterPath()
+                shape.addRect(QRectF(self.rect()))
+                glass.sheen(p, shape, QRectF(0, 0, W, 260), 0.8)
             # one edge line on the side facing the desktop
             edge = W - 0.5 if self._on_left() else 0.5
-            p.setPen(QPen(QColor(255, 255, 255, 22), 1))
+            p.setPen(QPen(QColor(255, 255, 255, 40 if frost else 22), 1))
             p.drawLine(QPointF(edge, 0), QPointF(edge, self.height()))
         else:
-            bg.setAlphaF(max(0.92, min(1.0, float(self.cfg.get("island_opacity", 70)) / 100)))
-            p.setPen(QPen(QColor(255, 255, 255, 18), 1))
-            p.setBrush(bg)
-            p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 22, 22)
+            card = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+            shape = QPainterPath()
+            shape.addRoundedRect(card, 22, 22)
+            if frost:
+                bg.setAlphaF(SIDEBAR_TINT)
+                p.fillPath(shape, bg)
+                from .winblur import shape_bands
+                glass.fill_gaps(p, shape, shape_bands(0.5, 0.5, self.width() - 0.5, self.height() - 0.5,
+                                                      22, 22, self.devicePixelRatioF()),
+                                self.devicePixelRatioF(), bg, SIDEBAR_TINT)
+                glass.sheen(p, shape, QRectF(card.left(), card.top(), card.width(), 260), 0.8)
+                p.setPen(glass.rim_pen(QRectF(card.left(), card.top(), card.width(), 300), 80, 24))
+            else:
+                bg.setAlphaF(max(0.92, min(1.0, float(self.cfg.get("island_opacity", 70)) / 100)))
+                p.fillPath(shape, bg)
+                p.setPen(QPen(QColor(255, 255, 255, 18), 1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(shape)
+        self._sync_blur(frost)
         d = self.data
         iw = W - 2 * PAD
         # spread the spare height evenly between the sections, with a faint divider in each gap
@@ -496,6 +522,42 @@ class Sidebar(QWidget):
         if not self.cfg.get("sidebar_on_top", False):
             QTimer.singleShot(0, lambda: self._set_z(HWND_BOTTOM))
 
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        if getattr(self, "_backdrop", None) is not None:
+            self._backdrop.hide()
+        self._blur_at = 0.0
+
+    # ---- frosted glass: real blur just below the sidebar ---- #
+    def _sync_blur(self, on: bool, force: bool = False):
+        """Keep the blur windows right under the sidebar. Its place in the
+        stacking order changes a lot (behind windows, in front of the desktop,
+        peeking), so this re-asserts it after each change and every few seconds."""
+        backdrop = getattr(self, "_backdrop", None)
+        if not on or not self.isVisible():
+            if backdrop is not None:
+                backdrop.hide()
+            return
+        now = time.monotonic()
+        key = (self.x(), self.y(), self.width(), self.height(), self._full())
+        if not force and key == getattr(self, "_blur_key", None) and now - getattr(self, "_blur_at", 0.0) < 5.0:
+            return
+        self._blur_key, self._blur_at = key, now
+        try:
+            from .winblur import BlurBackdrop, shape_bands
+            if backdrop is None:
+                backdrop = self._backdrop = BlurBackdrop(topmost=False)
+            if self._full():
+                dpr = self.devicePixelRatioF()
+                rects = [(0, 0, round(self.width() * dpr), round(self.height() * dpr))]
+            else:
+                rects = shape_bands(0.5, 0.5, self.width() - 0.5, self.height() - 0.5, 22, 22,
+                                    self.devicePixelRatioF())
+            backdrop.update(int(self.winId()), rects)
+        except Exception:
+            log.debug("sidebar blur failed", exc_info=True)
+            self._backdrop = None
+
     # ---- Win+Alt+S: bring it in front of your windows for a moment ---- #
     def peek(self, seconds: float = 8.0):
         if not self.isVisible():
@@ -519,6 +581,7 @@ class Sidebar(QWidget):
     def _set_z(self, after: int):
         flags = 0x0001 | 0x0002 | 0x0010     # NOSIZE | NOMOVE | NOACTIVATE
         ctypes.windll.user32.SetWindowPos(int(self.winId()), ctypes.c_void_p(after), 0, 0, 0, 0, flags)
+        QTimer.singleShot(0, lambda: self._sync_blur(glass.frosted(self.cfg), force=True))
 
     def reload_avatar(self):
         self._avatar = None

@@ -17,9 +17,11 @@ from ctypes import wintypes
 
 import numpy as np
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPen
+from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QLinearGradient, QPainter,
+                           QPainterPath, QPen)
 from PySide6.QtWidgets import QApplication, QWidget
 
+from . import glass
 from . import theme as T
 
 # widget card
@@ -366,6 +368,9 @@ class Visualizer(QWidget):
         # glass: same tint as the island, over the blur
         bg = self.state.island_bg()
         bg.setAlphaF(max(0.3, min(1.0, float(self.cfg.get("island_opacity", 70)) / 100)))
+        frost = self._blur_on() and glass.frosted(self.cfg)
+        if frost:
+            bg.setAlphaF(min(bg.alphaF(), glass.TINT))
         if not self._blur_on():
             bg.setAlphaF(min(1.0, bg.alphaF() + 0.12))   # no blur: a bit more solid
         p.setPen(Qt.PenStyle.NoPen)
@@ -381,8 +386,16 @@ class Visualizer(QWidget):
         wash.setColorAt(1.0, c1)
         p.setBrush(wash)
         p.drawRoundedRect(card, RADIUS, RADIUS)
-        # hairline border like Windows 11 flyouts
-        p.setPen(QPen(QColor(255, 255, 255, 24), 1))
+        if frost:
+            shape = QPainterPath()
+            shape.addRoundedRect(card, RADIUS, RADIUS)
+            from .winblur import shape_bands
+            glass.fill_gaps(p, shape, shape_bands(card.left(), card.top(), card.right(), card.bottom(),
+                                                  RADIUS, RADIUS, self.devicePixelRatioF()),
+                            self.devicePixelRatioF(), bg, bg.alphaF())
+            glass.sheen(p, shape, card)
+        # hairline border like Windows 11 flyouts (frosted: bright along the top)
+        p.setPen(glass.rim_pen(card) if frost else QPen(QColor(255, 255, 255, 24), 1))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), RADIUS, RADIUS)
 

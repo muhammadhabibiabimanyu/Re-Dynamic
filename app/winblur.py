@@ -120,8 +120,8 @@ def shape_bands(left: float, top: float, right: float, bottom: float,
     inside the shape, so the blur never spills past the edge."""
 
     def inset(depth: float, radius: float) -> float:
-        # how far the curve is from the side, `depth` px into a corner
-        d = max(0.0, min(radius, radius - depth))
+        # how far the curve is from the side, `depth` px past the corner's centre line
+        d = max(0.0, min(radius, depth))
         return radius - math.sqrt(max(0.0, radius * radius - d * d))
 
     def px(x0, y0, x1, y1):
@@ -134,7 +134,14 @@ def shape_bands(left: float, top: float, right: float, bottom: float,
         if radius < 1:
             continue
         # few, tall bands: thin ones look streaky (each blurs on its own)
-        cuts = (0.0, 0.5, 0.78, 0.93, 1.0) if radius * dpr > 14 else (0.0, 0.6, 1.0)
+        if radius * dpr > 24:
+            # big corners (the opened island): a few tall bands; thin ones blur badly
+            # (streaks), so the outermost bit is left to the painted tint instead
+            cuts = (0.0, 0.5, 0.75, 0.9)
+        elif radius * dpr > 8:
+            cuts = (0.0, 0.5, 0.78, 0.93, 1.0)
+        else:
+            cuts = (0.0, 0.6, 1.0)
         for c0, c1 in zip(cuts, cuts[1:]):
             a0, a1 = radius * c0, radius * c1          # depth into the corner
             if at_top:

@@ -1,8 +1,9 @@
-"""Themed taskbar icons: each pinned app's own logo traced into neon line art
+"""Themed taskbar icons: each pinned app's own logo as a clean, solid neon glyph
 in one of the sidebar's colors, so it keeps its recognizable shape.
 
-The logo's color regions (Chrome's rings, Discord's face, the folder's flap…)
-become outlines; each app gets the neon nearest its main color, one per app.
+The logo becomes one solid shape with its white / black details cut out
+(Discord's face, Spotify's lines, Steam's arm, Chrome's white ring), like an
+official monochrome icon; each app gets the neon nearest its main color.
 The pinned shortcuts in the taskbar folder get the new .ico; their original
 icon is remembered so "off" puts everything back. Apps re-pin or update their
 shortcuts now and then (Chrome, Discord), so the check runs again later.
@@ -34,7 +35,7 @@ log = logging.getLogger("personal_ui")
 PINNED_DIR = Path(os.path.expandvars(r"%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"))
 ICON_DIR = DATA_DIR / "taskbar_icons"
 ORIGINALS = ICON_DIR / "originals.json"
-STYLE_VERSION = 2                      # bump to redraw every icon after a style change
+STYLE_VERSION = 3                      # bump to redraw every icon after a style change
 SIZES = (256, 64, 48, 40, 32, 24, 20, 16)
 
 # apps themed even when not pinned: their Start menu / desktop shortcuts,
@@ -44,6 +45,9 @@ EXTRA_DIRS = [Path(os.path.expandvars(p)) for p in (
     r"%APPDATA%\Microsoft\Windows\Start Menu\Programs",
     r"%USERPROFILE%\Desktop",
 )]
+
+# apps drawn with their color parts shaded instead of one flat shape
+SHADED = {"Google Chrome"}
 
 NEON = [QColor(c) for c in ("#5CE1E6", "#3DDBB0", "#FF6B8B", "#6E8BFF", "#C77DFF", "#FF9F5A")]
 
@@ -158,6 +162,43 @@ def line_icon(src: QImage, color: QColor) -> QImage:
     out[..., 3] = mask
     return _from_array(out).scaled(256, 256, Qt.AspectRatioMode.IgnoreAspectRatio,
                                    Qt.TransformationMode.SmoothTransformation)
+
+
+def _soft(mask: np.ndarray, r: int) -> np.ndarray:
+    """Mask blurred over a (2r+1)² box, 0..1."""
+    return _box(mask.astype(np.float32)[..., None], r)[..., 0] / (2 * r + 1) ** 2
+
+
+def glyph_icon(src: QImage, color: QColor, shaded: bool = False) -> QImage:
+    """The logo as one solid neon shape, its white / black details cut out.
+    shaded: parts lighter or darker than the main color (Chrome's segments)
+    show a little dimmer, so the logo's sections stay visible."""
+    img = src.scaled(256, 256, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    a = _to_array(img)
+    alpha = a[..., 3]
+    opaque = alpha > 0.5
+    if not opaque.any():
+        return line_icon(src, color)
+    lum = 0.299 * a[..., 0] + 0.587 * a[..., 1] + 0.114 * a[..., 2]
+    _h, sat, _v = _hsv(a[..., :3])
+    lab = _regions(a)
+    vals, counts = np.unique(lab[opaque], return_counts=True)
+    main = vals[counts.argmax()]                         # the logo's main color region
+    main_lum = float(np.median(lum[lab == main]))
+    neutral = sat < 0.25
+    if np.median(sat[lab == main]) > 0.3:               # a colored logo: cut out white / black details
+        hole = opaque & neutral & (np.abs(lum - main_lum) > 0.25)
+    else:                                                # a grey / white logo: cut out the colored parts
+        hole = opaque & ~neutral
+    hole = _soft(hole, 2) > 0.5                          # no specks or jaggies
+    fill = np.clip(_soft(opaque & ~hole, 1), 0, 1) * np.clip(alpha, 0, 1)
+    if shaded:
+        part = _soft(opaque & ~hole & (np.abs(lum - main_lum) > 0.12), 2) > 0.5
+        fill = fill * np.where(part, 0.62, 1.0)
+    out = np.zeros(a.shape, np.float32)
+    out[..., :3] = (color.redF(), color.greenF(), color.blueF())
+    out[..., 3] = fill
+    return _from_array(out)
 
 
 def pick_color(src: QImage, used: set[str]) -> QColor:
@@ -285,7 +326,8 @@ def apply_all() -> list[str]:
                 changed.append(f"{lnk.stem} (app ID)")
             sc = sh.CreateShortcut(str(lnk))
             current = sc.IconLocation or ""
-            ico = ICON_DIR / f"{lnk.stem}.v{STYLE_VERSION}.ico"
+            shaded = lnk.stem in SHADED
+            ico = ICON_DIR / f"{lnk.stem}{'.shaded' if shaded else ''}.v{STYLE_VERSION}.ico"
             if current.lower().startswith(str(ico).lower()):
                 continue                                   # already ours
             if not current.lower().startswith(str(ICON_DIR).lower()):
@@ -297,15 +339,17 @@ def apply_all() -> list[str]:
                 continue
             if lnk.name not in colors:
                 colors[lnk.name] = pick_color(src, set(colors.values())).name()
-            write_ico(line_icon(src, QColor(colors[lnk.name])), ico)
+            write_ico(glyph_icon(src, QColor(colors[lnk.name]), shaded), ico)
             sc.IconLocation = f"{ico},0"
             sc.Save()
             changed.append(lnk.stem)
         except Exception:
             log.warning("could not theme %s", lnk.name, exc_info=True)
     ORIGINALS.write_text(json.dumps(originals, indent=2), encoding="utf-8")
-    for old in ICON_DIR.glob("*.ico"):              # icons from an older style
-        if not old.name.endswith(f".v{STYLE_VERSION}.ico"):
+    tail = f".v{STYLE_VERSION}.ico"
+    for old in ICON_DIR.glob("*.ico"):              # icons from an older style or the other look
+        base = old.name[:-len(tail)] if old.name.endswith(tail) else None
+        if base is None or base.endswith(".shaded") != (base.removesuffix(".shaded") in SHADED):
             try:
                 old.unlink()
             except OSError:

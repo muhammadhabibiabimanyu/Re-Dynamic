@@ -519,7 +519,9 @@ class AudioCapture:
 
                 def callback(data, frames, _time, _status):
                     samples = np.frombuffer(data, dtype=np.float32)
-                    if channels > 1:
+                    if channels == 2:                    # the usual case: cheaper than mean()
+                        samples = (samples[0::2] + samples[1::2]) * 0.5
+                    elif channels > 1:
                         samples = samples.reshape(-1, channels).mean(axis=1)
                     with self._lock:
                         n = len(samples)
@@ -543,11 +545,11 @@ class AudioCapture:
                 stream = pa.open(format=pyaudio.paFloat32, channels=channels,
                                  rate=self._rate, input=True,
                                  input_device_index=device["index"],
-                                 frames_per_buffer=512, stream_callback=callback)
+                                 frames_per_buffer=1024, stream_callback=callback)   # ~47 calls/s
                 stream.start_stream()
                 # Watch for default device changes (e.g. headphones plugged in).
                 while not self._stop and stream.is_active():
-                    time.sleep(2.0)
+                    time.sleep(5.0)                 # each probe enumerates all devices
                     probe = pyaudio.PyAudio()
                     try:
                         api = probe.get_host_api_info_by_type(pyaudio.paWASAPI)

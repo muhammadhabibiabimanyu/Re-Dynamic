@@ -149,6 +149,16 @@ class SettingsWindow(QDialog):
         note.clicked.connect(lambda: self.ui.personal.show_note())
         self._row(card, "Try a note", "Shows the next one on the island", note, last=True)
 
+        # ---------------- Top bar ---------------- #
+        card = self._section("Top bar")
+        self._toggle(card, "Show the top bar", "See-through bar with small chips: your name, the app "
+                     "you're using, the time, network, volume, battery. The island sits in its "
+                     "middle. Click the chips for Windows' quick settings and notifications",
+                     "topbar")
+        self._toggle(card, "Frosted glass", "Blurs what's behind the bar's chips, the island, the "
+                     "sidebar and the visualizer, with a light tint and a bright edge. Off: a solid tint",
+                     "frosted", last=True)
+
         # ---------------- Sidebar ---------------- #
         card = self._section("Sidebar")
         self._toggle(card, "Show sidebar", "CPU, RAM, disks, network, weather and more on the "
@@ -172,8 +182,11 @@ class SettingsWindow(QDialog):
 
         # ---------------- Island ---------------- #
         card = self._section("Island")
-        self._toggle(card, "Attach to the top edge", "Sits flush with the screen edge like a notch",
-                     "island_attached")
+        if "island_shape" not in self.cfg:
+            self.cfg["island_shape"] = "notch" if self.cfg.get("island_attached", True) else "float"
+        self._combo(card, "Shape", "Notch: flush with the screen edge. Floating: a rounded pill "
+                    "just below it. Pill: small, level with the top bar's chips", "island_shape",
+                    [("Notch", "notch"), ("Floating", "float"), ("Pill", "pill")])
         self._toggle(card, "Minimize when not hovered",
                      "Shrinks to a thin bar until your cursor reaches the top of the screen. "
                      "Stays open while music is playing",

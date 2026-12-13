@@ -35,6 +35,7 @@ DEFAULT_CONFIG = {
     "clock_24h": True,
     # Island
     "island_attached": True,        # glued to the top edge like a notch
+    "island_shape": None,           # notch / float / pill (None: from island_attached)
     "island_minimize": True,        # shrink to a thin bar when not hovered
     "island_peek": True,            # briefly show the pill when the song changes
     "island_open": "click",         # hover shows the pill; "click" or "hover" opens full
@@ -53,6 +54,7 @@ DEFAULT_CONFIG = {
     "favorite_artists": [],         # excited eyes when one of them plays
     "my_notes": [],                 # short messages that show now and then
     "notes_every": 30,
+    "topbar": True,                 # see-through bar with pill chips across the top
     "water_on": True,               # "drink water" reminders
     "water_every": 45,              # minutes at the PC between them (you set it in the Water tab)
     "water_sound": "drop",          # played with the reminder: drop | chime | bubbles | off
@@ -73,6 +75,7 @@ DEFAULT_CONFIG = {
     "taskbar_icons": False,         # pinned app icons recolored in the sidebar's neon palette
     "taskbar_tint": True,           # Windows' taskbar in the sidebar's color (via TranslucentTB)           # "" = your Windows account picture          # island background: behind | wallpaper | black              # minutes between notes (0 = off)
     "break_minutes": 5,
+    "frosted": True,                # frosted glass look for the island and the top bar
     "island_blur": True,            # frosted-glass blur behind the island (Windows)
     "island_opacity": 70,           # % (100 = solid black, lower = more see-through)
     "show_island": True,
