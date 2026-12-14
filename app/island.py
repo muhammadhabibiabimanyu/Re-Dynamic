@@ -26,6 +26,7 @@ MARGIN = 24          # room around the pill for the bounce animation
 COMPACT_H = 32
 PILL_H = 24          # "pill" shape: level with the top bar's chips (centred 16 px down)
 PILL_GAP = 4
+MOVING_TINT = 0.92   # frosted island while it opens or closes (no blur under it then)
 PILL_PAD_L = 6       # music pill: art inset
 PILL_PAD_R = 12
 PILL_ART = 20
@@ -1054,6 +1055,7 @@ class Island(QWidget):
         super().hideEvent(e)
         if getattr(self, "_backdrop", None) is not None:
             self._backdrop.hide()
+        self._blur_shape = None
 
     def _apply_blur(self):
         if sys.platform != "win32":
@@ -1079,13 +1081,40 @@ class Island(QWidget):
         from .winblur import shape_bands
         return shape_bands(left, top, right, bottom, top_rad, bot_rad, dpr)
 
+    def _opening_or_closing(self) -> bool:
+        return 0.0 < self._t < 1.0
+
+    def _closed_shape(self) -> tuple[QRectF, float]:
+        """The island's shape when closed (t = 0): inside every frame of opening/closing."""
+        bw, bh = self._base_size()
+        r0 = QRectF((self.width() - bw) / 2, self.gap(), bw, bh)
+        start = 13.0 if self.attached else self.compact_h / 2
+        return r0, (start if self.attached else min(start, bh / 2))
+
     def _update_region(self, r: QRectF, rad: float):
         """Move the blur windows (just below us) to follow the island's shape."""
         if not self.blur or not self.isVisible():
             return
+        # Windows shows moved blur windows a few frames before or after our picture, so
+        # while the island opens or closes the blur could stick out past the edge as a
+        # dark strip. During that animation the blur stays at the small closed shape
+        # (inside every frame) and the island is painted nearly solid; at the end the
+        # blur fills the final shape. Smaller moves (a new song's width) only use what
+        # this frame and the last one share, then settle with a follow-up paint.
+        prev = getattr(self, "_blur_shape", None)
+        self._blur_shape = (QRectF(r), rad)
+        use_r, use_rad = r, rad
+        if self._opening_or_closing():
+            use_r, use_rad = self._closed_shape()
+            use_rad = max(use_rad, rad)
+            QTimer.singleShot(60, self.update)
+        elif prev is not None and prev[0] != r:
+            use_r = r.intersected(prev[0])
+            use_rad = max(rad, prev[1])
+            QTimer.singleShot(60, self.update)
         pos = self.pos()
-        key = (round(r.x(), 1), round(r.y(), 1), round(r.width(), 1), round(r.height(), 1),
-               round(rad, 1), self.attached, pos.x(), pos.y())
+        key = (round(use_r.x(), 1), round(use_r.y(), 1), round(use_r.width(), 1),
+               round(use_r.height(), 1), round(use_rad, 1), self.attached, pos.x(), pos.y())
         if key == getattr(self, "_region_key", None):
             return
         self._region_key = key
@@ -1093,7 +1122,8 @@ class Island(QWidget):
             if getattr(self, "_backdrop", None) is None:
                 from .winblur import BlurBackdrop
                 self._backdrop = BlurBackdrop()
-            self._backdrop.update(int(self.winId()), self._blur_rects(r, rad))
+            self._blur_applied = self._blur_rects(use_r, use_rad)
+            self._backdrop.update(int(self.winId()), self._blur_applied)
         except Exception:
             self.cfg["island_blur"] = False      # not supported here; stay clean
 
@@ -1542,11 +1572,17 @@ class Island(QWidget):
         frost = glass.frosted(self.cfg) and self.blur
         t = max(0.0, min(1.0, self._t))
         tint = min(opacity, glass.TINT + (glass.OPEN_TINT - glass.TINT) * t)
+        moving = frost and self._opening_or_closing()
+        if moving:
+            tint = max(tint, MOVING_TINT)      # the blur waits for the end (see _update_region)
         bg.setAlphaF(tint if frost else opacity)
         p.setBrush(bg)
         p.drawPath(path)
         if frost:
-            glass.fill_gaps(p, path, self._blur_rects(r, rad), self.devicePixelRatioF(), bg, tint)
+            if not moving:
+                # gaps of the exact shape (not the trimmed blur of a moving frame: that
+                # would paint a dark band around the edge while it animates)
+                glass.fill_gaps(p, path, self._blur_rects(r, rad), self.devicePixelRatioF(), bg, tint)
             glass.sheen(p, path, r)
         # hairline edge (skip the top when it's glued to the screen edge)
         p.save()

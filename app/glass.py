@@ -3,12 +3,13 @@ tint over the real background blur, a soft sheen from the top, and a rim that is
 bright along the top edge and fades toward the bottom."""
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen
 
 TINT = 0.46          # how much of the island colour covers the blur
 OPEN_TINT = 0.78     # the opened island: it usually sits over busy windows full of text
-GAP_COVER = 0.96     # total cover where the blur doesn't reach (the very ends of rounded corners)
+FEATHER = 6          # px the edge cover fades into the blur
+GAP_COVER = 0.92     # total cover where the blur doesn't reach (the very ends of rounded corners)
 
 
 def frosted(cfg) -> bool:
@@ -27,29 +28,44 @@ _gap_cache: dict = {}
 
 
 def fill_gaps(p: QPainter, shape: QPainterPath, rects, dpr: float, color: QColor, base: float):
-    """The blur is made of rectangles stepping in along rounded corners, so thin
-    slivers at the corners get none. Tint those more (up to GAP_COVER in total,
-    over the `base` tint already painted) so nothing sharp shows through them.
-    rects: (x, y, w, h) in physical px relative to the widget."""
+    """The blur is one window with small rounded corners, a little inside the shape.
+    Tint the margin between them more (up to GAP_COVER in total over the `base`
+    tint already painted), fading a few px into the blur in smooth rounded rings,
+    so neither sharp background nor a hard inner edge shows.
+    rects: the blur (x, y, w, h) in physical px relative to the widget."""
+    rects = [r for r in rects if r[2] > 0 and r[3] > 0]
+    if len(rects) != 1:
+        return
+    x, y, w, h = rects[0]
+    inner = QRectF(x / dpr, y / dpr, w / dpr, h / dpr)
     b = shape.boundingRect()
-    key = (tuple(rects), round(b.x(), 1), round(b.y(), 1), round(b.width(), 1), round(b.height(), 1),
+    key = (rects[0], round(b.x(), 1), round(b.y(), 1), round(b.width(), 1), round(b.height(), 1),
            shape.elementCount(), dpr)
-    gaps = _gap_cache.get(key)
-    if gaps is None:
-        union = QPainterPath()
-        for x, y, w, h in rects:
-            if w > 0 and h > 0:
-                union.addRect(QRectF(x / dpr, y / dpr, w / dpr, h / dpr))
-        gaps = shape.subtracted(union)
+    rings = _gap_cache.get(key)
+    if rings is None:
+        from .winblur import DWM_RADIUS
+        steps = max(1, min(FEATHER, int(min(inner.width(), inner.height()) / 4)))
+
+        def rounded(i):
+            path = QPainterPath()
+            rad = max(0.0, DWM_RADIUS - i)
+            path.addRoundedRect(inner.adjusted(i, i, -i, -i), rad, rad)
+            return path
+
+        rings = [shape.subtracted(rounded(0))]                     # the margin: full cover
+        for i in range(steps):                                     # then fading rings inside
+            rings.append(shape.intersected(rounded(i)).subtracted(rounded(i + 1)))
         if len(_gap_cache) > 48:          # animations make many sizes; keep it small
             _gap_cache.clear()
-        _gap_cache[key] = gaps
-    if gaps.isEmpty():
-        return
+        _gap_cache[key] = rings
     extra = max(0.0, 1.0 - (1.0 - GAP_COVER) / max(0.01, 1.0 - base))
-    c = QColor(color)
-    c.setAlphaF(extra)
-    p.fillPath(gaps, c)
+    n = len(rings) - 1
+    for i, ring in enumerate(rings):
+        if ring.isEmpty():
+            continue
+        c = QColor(color)
+        c.setAlphaF(extra if i == 0 else extra * 0.6 * (1.0 - i / (n + 1)))
+        p.fillPath(ring, c)
 
 
 def rim_pen(r: QRectF, top: int = 92, bottom: int = 20) -> QPen:

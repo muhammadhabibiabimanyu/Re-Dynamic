@@ -113,44 +113,42 @@ def set_accent(hwnd: int, enabled: bool) -> bool:
     return bool(user32.SetWindowCompositionAttribute(wintypes.HWND(hwnd), ctypes.byref(data)))
 
 
+DWM_RADIUS = 8.0          # Windows 11 "round" window corners (logical px; scales with DPI)
+
+
 def shape_bands(left: float, top: float, right: float, bottom: float,
                 top_rad: float, bot_rad: float, dpr: float) -> list[tuple[int, int, int, int]]:
-    """A rounded shape (logical px) as a body rectangle plus a few bands that
-    step inward along the rounded corners, in physical px. Every band stays
-    inside the shape, so the blur never spills past the edge."""
+    """The blur for a rounded shape (logical px), in physical px: ONE window, which
+    Windows 11 rounds by DWM_RADIUS (that clips the blur too; window regions don't,
+    and every join between two blur windows shows as a line). It's inset just enough
+    for those small rounded corners to sit inside the shape's bigger ones; the thin
+    margin left is covered by the painted tint (glass.fill_gaps)."""
+    k = 1.0 - math.sqrt(0.5)
 
-    def inset(depth: float, radius: float) -> float:
-        # how far the curve is from the side, `depth` px past the corner's centre line
-        d = max(0.0, min(radius, depth))
-        return radius - math.sqrt(max(0.0, radius * radius - d * d))
+    def inset(rad: float) -> float:
+        # how far a DWM_RADIUS corner must move in to fit inside a `rad` corner
+        return max(0.0, (rad - DWM_RADIUS) * k)
 
-    def px(x0, y0, x1, y1):
-        X0, Y0 = math.ceil(x0 * dpr), math.ceil(y0 * dpr)
-        X1, Y1 = math.floor(x1 * dpr), math.floor(y1 * dpr)
-        return (X0, Y0, X1 - X0, Y1 - Y0)
+    side = inset(max(top_rad, bot_rad))
+    x0, y0 = left + side, top + inset(top_rad)
+    x1, y1 = right - side, bottom - inset(bot_rad)
+    X0, Y0 = math.ceil(x0 * dpr), math.ceil(y0 * dpr)
+    X1, Y1 = math.floor(x1 * dpr), math.floor(y1 * dpr)
+    if X1 - X0 < 1 or Y1 - Y0 < 1:
+        return []
+    return [(X0, Y0, X1 - X0, Y1 - Y0)]
 
-    rects = [px(left, top + top_rad, right, bottom - bot_rad)]
-    for radius, at_top in ((bot_rad, False), (top_rad, True)):
-        if radius < 1:
-            continue
-        # few, tall bands: thin ones look streaky (each blurs on its own)
-        if radius * dpr > 24:
-            # big corners (the opened island): a few tall bands; thin ones blur badly
-            # (streaks), so the outermost bit is left to the painted tint instead
-            cuts = (0.0, 0.5, 0.75, 0.9)
-        elif radius * dpr > 8:
-            cuts = (0.0, 0.5, 0.78, 0.93, 1.0)
-        else:
-            cuts = (0.0, 0.6, 1.0)
-        for c0, c1 in zip(cuts, cuts[1:]):
-            a0, a1 = radius * c0, radius * c1          # depth into the corner
-            if at_top:
-                y0, y1 = top + radius - a1, top + radius - a0
-            else:
-                y0, y1 = bottom - radius + a0, bottom - radius + a1
-            dx = inset(a1, radius)                     # the band's narrow (outer) edge
-            rects.append(px(left + dx, y0, right - dx, y1))
-    return rects
+
+def round_corners(hwnd: int):
+    """Windows 11: rounded corners (they clip the blur too), and no border line."""
+    try:
+        dwm = ctypes.windll.dwmapi
+        pref = ctypes.c_int(2)                        # DWMWCP_ROUND
+        dwm.DwmSetWindowAttribute(wintypes.HWND(hwnd), 33, ctypes.byref(pref), 4)
+        none = ctypes.c_uint(0xFFFFFFFE)              # DWMWA_COLOR_NONE
+        dwm.DwmSetWindowAttribute(wintypes.HWND(hwnd), 34, ctypes.byref(none), 4)
+    except Exception:
+        pass
 
 
 class _BlurWindow:
@@ -164,6 +162,7 @@ class _BlurWindow:
         if not self.hwnd:
             raise OSError("could not create blur window")
         set_accent(self.hwnd, True)
+        round_corners(self.hwnd)
         self.visible = False
 
 

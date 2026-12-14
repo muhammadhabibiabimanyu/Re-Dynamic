@@ -174,18 +174,10 @@ class TopBar(QWidget):
         u32.SetWindowLongW(hwnd, -20, ex)
 
     def _chip_bands(self, r: QRectF):
-        """Three blur windows per chip (physical px): the middle (most of it) and two
-        thin caps, all inside the rounded ends; the corners get extra tint instead."""
-        dpr = self.devicePixelRatioF()
+        """The chip's blur: one rectangle inside its rounded ends (physical px)."""
+        from .winblur import shape_bands
         rad = r.height() / 2
-        out = []
-        for y0, y1, dx in ((r.top() + rad * 0.4, r.bottom() - rad * 0.4, rad * 0.2),
-                           (r.top() + rad * 0.15, r.top() + rad * 0.4, rad * 0.48),
-                           (r.bottom() - rad * 0.4, r.bottom() - rad * 0.15, rad * 0.48)):
-            X0, Y0 = round((r.left() + dx) * dpr), round(y0 * dpr)
-            X1, Y1 = round((r.right() - dx) * dpr), round(y1 * dpr)
-            out.append((X0, Y0, X1 - X0, Y1 - Y0))
-        return out
+        return shape_bands(r.left(), r.top(), r.right(), r.bottom(), rad, rad, self.devicePixelRatioF())
 
     def _update_blur(self, rects):
         """Real background blur behind each chip (blur windows just below the bar,
