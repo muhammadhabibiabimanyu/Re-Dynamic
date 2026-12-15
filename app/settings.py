@@ -159,6 +159,14 @@ class SettingsWindow(QDialog):
                      "sidebar and the visualizer, with a light tint and a bright edge. Off: a solid tint",
                      "frosted", last=True)
 
+        # ---------------- Search menu ---------------- #
+        card = self._section("Search menu")
+        self._toggle(card, "Open with the Windows key", "The Windows key and the Start button open a "
+                     "search menu for apps, files, settings and sums instead of Start. Shortcuts like "
+                     "Win+E keep working, and Ctrl+Esc still opens the normal Start", "search_menu")
+        self._combo(card, "Web search", "Opens in your browser, only when you pick it", "search_web",
+                    [("Google", "google"), ("DuckDuckGo", "duckduckgo"), ("Bing", "bing")], last=True)
+
         # ---------------- Sidebar ---------------- #
         card = self._section("Sidebar")
         self._toggle(card, "Show sidebar", "CPU, RAM, disks, network, weather and more on the "

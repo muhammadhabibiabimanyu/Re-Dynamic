@@ -7,6 +7,11 @@ from __future__ import annotations
 import time
 _T_MAIN = time.time()       # when our code starts running (for the startup log)
 
+import sys
+if "--winkey" in sys.argv:          # the small helper that notices the Windows key: nothing else loads
+    from app.winkey import main as _winkey
+    sys.exit(_winkey(sys.argv))
+
 import os as _os
 # numpy's OpenBLAS would start a worker thread per core and reserve ~480 MB for them;
 # we only do small FFTs, so one thread is plenty. Must be set before numpy loads.
@@ -18,7 +23,6 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 import subprocess
-import sys
 from ctypes import wintypes
 from pathlib import Path
 
@@ -247,6 +251,7 @@ class PersonalUI:
         self.focus.changed.connect(self._sync_focus_action)
         self.island.set_focus(self.focus)
         self.visualizers = ()
+        self.search = None
         # system sidebar on the desktop edge
         self.sysinfo = SysInfo()
         self.sidebar = Sidebar(self.state, self.sysinfo, self.media)
@@ -374,6 +379,7 @@ class PersonalUI:
         sync_shortcuts(self.config, force=not self.config.get("first_run_done"))
         self.config.set("first_run_done", True)
         self._build_tray()
+        self._sync_search()
 
     def when_ready(self, fn):
         """Run fn now, or as soon as everything has started."""
@@ -392,6 +398,7 @@ class PersonalUI:
             "sidebar_side": lambda _: self.sidebar.place(),
             "sidebar_style": lambda _: self.sidebar.place(),
             "topbar": lambda _: self._show_topbar(),
+            "search_menu": lambda _: self._sync_search(),
             "frosted": lambda _: (self.island.apply_settings(), self.topbar.update(),
                                   self.sidebar.update(), self.visualizer.apply_look()),
             "sidebar_on_top": lambda _: (self.sidebar.apply_settings(), self._show_sidebar()),
@@ -701,7 +708,24 @@ class PersonalUI:
         self.sysinfo.active = self.sidebar.isVisible() or self.topbar.isVisible()
         QTimer.singleShot(400, self._after_work_area)
 
+    def _sync_search(self):
+        """The search menu exists only while it's turned on."""
+        on = bool(self.config.get("search_menu"))
+        if on and self.search is None:
+            from app.launcher import SearchMenu
+            self.search = SearchMenu(self.state)
+            self.search.settings_callback = self.open_settings
+            self.topbar.own_windows.add(int(self.search.winId()))
+            self.search.start_catching(str(ROOT / "main.py"))
+        elif not on and self.search is not None:
+            self.topbar.own_windows.discard(int(self.search.winId()))
+            self.search.shutdown()
+            self.search.deleteLater()
+            self.search = None
+
     def shutdown(self):
+        if self.search is not None:
+            self.search.shutdown()
         for name in ("sysinfo", "audio", "discord", "recognizer", "media", "weather", "volume",
                      "lyrics", "translator"):
             svc = getattr(self, name, None)

@@ -55,6 +55,9 @@ DEFAULT_CONFIG = {
     "my_notes": [],                 # short messages that show now and then
     "notes_every": 30,
     "topbar": True,                 # see-through bar with pill chips across the top
+    "search_menu": False,           # the Windows key opens our search menu instead of Start
+    "search_web": "google",         # its web search: google | duckduckgo | bing
+    "search_pins": None,            # app names pinned in it (None: the taskbar's pins)
     "water_on": True,               # "drink water" reminders
     "water_every": 45,              # minutes at the PC between them (you set it in the Water tab)
     "water_sound": "drop",          # played with the reminder: drop | chime | bubbles | off
