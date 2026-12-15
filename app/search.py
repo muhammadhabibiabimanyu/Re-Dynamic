@@ -168,19 +168,21 @@ def _typo(q: str, words: list[str]) -> bool:
 
 
 # -------------------------------------------------------------- calculator --- #
+_DATE = re.compile(r"\d{4}([-/.])\d{1,2}\1\d{1,2}|\d{1,2}([-/.])\d{1,2}\2(?:\d{4}|\d{2})")
 _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
         ast.Div: operator.truediv, ast.Mod: operator.mod, ast.FloorDiv: operator.floordiv,
         ast.Pow: operator.pow, ast.USub: operator.neg, ast.UAdd: operator.pos}
 
 
 def calculate(text: str) -> str | None:
-    """'12*(3+4)', '15% of 240', '2^10' -> the answer, or None when it isn't a sum."""
+    """'12*(3+4)', '15% of 240', '200+10%', '2^10' -> the answer, or None when it isn't a sum."""
     s = text.strip().rstrip("=").strip().lower()
-    if len(s) > 80 or not re.fullmatch(r"[\d\s.,+\-*/%^()x×÷of]+", s) or not re.search(r"\d", s):
+    if len(s) > 80 or not re.fullmatch(r"[\d\s.,+\-*/%^()x×÷of]+", s) or not re.search(r"\d", s) or _DATE.fullmatch(s):
         return None
     s = re.sub(r"(\d(?:[\d.]*))\s*%\s*of\s+", r"\1/100*", s)
     s = re.sub(r"(?<=[\d)])\s*[x×]\s*(?=[\d(\-.])", "*", s)
-    s = re.sub(r"(\d(?:[\d.]*))\s*%(?!\s*[\d(.])", r"(\1/100)", s)         # 200 + 10%: plain percent
+    s = re.sub(r"^(.*[\d)])\s*([+\-])\s*(\d[\d.]*)\s*%$", r"(\1)*(1\2\3/100)", s)   # 200+10% = 220, as on a calculator
+    s = re.sub(r"(\d(?:[\d.]*))\s*%(?!\s*[\d(.])", r"(\1/100)", s)
     s = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", s).replace("÷", "/").replace("^", "**")
     if re.search(r"[a-z,]", s):
         return None
@@ -243,8 +245,8 @@ def results(query: str, apps, usage: dict, files=(), engine: str = "google", roo
     ranked.sort(key=lambda e: (-e[0], e[1].title.lower()))
     found = [it for _, it in ranked]
     files = list(files)
-    web = Item("web", f"Search the web for “{q}”", ENGINES[engine][1] + quote_plus(q),
-               ENGINES[engine][0], "")
+    name, address = ENGINES.get(engine, ENGINES["google"])
+    web = Item("web", f"Search the web for “{q}”", address + quote_plus(q), name, "")
     left = room - len(out) - 1
     keep = min(len(files), max(left - len(found), 4))         # files always get a few rows
     out += found[:left - keep] + files[:keep] + [web]

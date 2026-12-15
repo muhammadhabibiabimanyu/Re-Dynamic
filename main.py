@@ -23,10 +23,12 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 import subprocess
+import threading
 from ctypes import wintypes
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QLockFile, QTimer, QUrl
+from PySide6.QtCore import (QAbstractNativeEventFilter, QLockFile, QTimer, QtMsgType, QUrl,
+                            qInstallMessageHandler)
 from PySide6.QtGui import QAction, QColor, QDesktopServices
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
@@ -55,6 +57,20 @@ _log_handler = RotatingFileHandler(DATA_DIR / "app.log", maxBytes=1_000_000, bac
 logging.basicConfig(level=logging.INFO, handlers=[_log_handler],
                     format="%(asctime)s %(levelname)s %(message)s")
 sys.excepthook = lambda *exc: logging.error("Unhandled exception", exc_info=exc)
+threading.excepthook = lambda a: logging.error("Unhandled exception in thread %s", a.thread and a.thread.name,
+                                               exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
+
+
+def _qt_message(kind, _context, text):
+    """Qt's own warnings, each one once; a fatal one is the last line before a crash."""
+    if text not in _qt_seen and len(_qt_seen) < 200:
+        _qt_seen.add(text)
+        logging.log(logging.ERROR if kind in (QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg)
+                    else logging.WARNING, "Qt: %s", text)
+
+
+_qt_seen: set[str] = set()
+qInstallMessageHandler(_qt_message)
 
 APP_NAME = "Re Dynamic"            # default; you can rename it in Settings → Personal
 OLD_NAMES = ("Personal UI",)       # earlier names: their shortcuts get replaced
@@ -252,6 +268,7 @@ class PersonalUI:
         self.island.set_focus(self.focus)
         self.visualizers = ()
         self.search = None
+        self._closed = False
         # system sidebar on the desktop edge
         self.sysinfo = SysInfo()
         self.sidebar = Sidebar(self.state, self.sysinfo, self.media)
@@ -724,17 +741,27 @@ class PersonalUI:
             self.search = None
 
     def shutdown(self):
-        if self.search is not None:
-            self.search.shutdown()
-        for name in ("sysinfo", "audio", "discord", "recognizer", "media", "weather", "volume",
-                     "lyrics", "translator"):
-            svc = getattr(self, name, None)
-            if svc is not None:
-                (svc.close if name == "audio" else svc.stop)()
+        """Quick, and what matters first: Windows gives a closing app only a few seconds."""
+        if self._closed:
+            return
+        self._closed = True
         if getattr(self, "stats", None) is not None:
             self.stats.save(force=True)
         if getattr(self, "tray", None) is not None:
             self.tray.hide()
+        if self.search is not None:
+            self.search.shutdown()
+        # each waits for its thread to finish: all at once, and not forever
+        stops = []
+        for name in ("sysinfo", "audio", "discord", "recognizer", "media", "weather", "volume",
+                     "lyrics", "translator"):
+            svc = getattr(self, name, None)
+            if svc is not None:
+                stops.append(threading.Thread(target=svc.close if name == "audio" else svc.stop, daemon=True))
+                stops[-1].start()
+        until = time.monotonic() + 2.0
+        for t in stops:
+            t.join(max(0.0, until - time.monotonic()))
 
 def main():
     app = QApplication(sys.argv)
@@ -753,7 +780,6 @@ def main():
             sock.disconnectFromServer()
         return 0
 
-    import threading
     import importlib
     preload = threading.Thread(target=lambda: [_try_import(importlib, m) for m in PRELOAD],
                                name="preload", daemon=True)
@@ -771,7 +797,14 @@ def main():
     server.listen(INSTANCE_PIPE)
     # and so does this launch, once the first readings are in
     QTimer.singleShot(2500, ui.show_sidebar_now)
-    return app.exec()
+    code = app.exec()
+    # everything is saved. A thread still waiting for the network would make a normal
+    # exit crash (Qt aborts when a running thread's object is deleted), so end here,
+    # without the libraries' own clean-up.
+    lock.unlock()
+    logging.info("closed")
+    logging.shutdown()
+    ctypes.windll.kernel32.TerminateProcess(ctypes.c_void_p(-1), code)
 
 
 def _try_import(importlib, name):

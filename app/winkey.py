@@ -30,6 +30,7 @@ LLKHF_UP = 0x80
 WH_KEYBOARD_LL, WH_MOUSE_LL = 13, 14
 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_TIMER = 0x0201, 0x0202, 0x0113
 POLL_MS = 120
+HELD_MS = 1200                         # a held key repeats at least this often (Windows' longest delay is 1 s)
 REHOOK_S = 60                          # Windows drops a slow hook without telling: set it again now and then
 
 LRESULT = ctypes.c_ssize_t
@@ -84,6 +85,7 @@ k32.GetModuleHandleW.restype = w.HMODULE
 k32.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
 k32.OpenProcess.restype = w.HANDLE
 k32.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+k32.GetTickCount.restype = w.DWORD
 
 
 def _key(vk: int, up: bool) -> INPUT:
@@ -100,12 +102,19 @@ class KeyTap:
     def __init__(self):
         self.down = 0                  # the Windows key being held, or 0
         self.alone = False
+        self.seen = 0                  # when it last said so (ms)
 
-    def feed(self, vk: int, up: bool, modifiers: bool) -> bool:
+    def held(self, now: int) -> bool:
+        """After Win+L the release goes to the lock screen and never arrives here, so
+        a key that stopped repeating isn't held any more. (The clock wraps at 32 bits.)"""
+        return bool(self.down) and (now - self.seen) & 0xFFFFFFFF < HELD_MS
+
+    def feed(self, vk: int, up: bool, modifiers: bool, now: int = 0) -> bool:
         """True: this is the release of a Windows key that was pressed on its own."""
         if vk in (VK_LWIN, VK_RWIN):
             if not up:
-                if not self.down:      # (a held key repeats)
+                held, self.seen = self.held(now), now
+                if not held:           # a new press (a held key repeats)
                     self.down, self.alone = vk, not modifiers
                 elif self.down != vk:
                     self.alone = False
@@ -144,7 +153,7 @@ class Catcher:
                     up = bool(k.flags & LLKHF_UP)
                     win = k.vkCode in (VK_LWIN, VK_RWIN)
                     mods = win and not up and any(u32.GetAsyncKeyState(m) < 0 for m in MODIFIERS)
-                    if self.tap.feed(k.vkCode, up, mods) and self._app_ok():
+                    if self.tap.feed(k.vkCode, up, mods, k.time) and self._app_ok():
                         # Start only opens when nothing else was pressed in between: send a
                         # key that does nothing, then the release this event stood for
                         seq = (INPUT * 3)(_key(VK_NONE, False), _key(VK_NONE, True), _key(k.vkCode, True))
@@ -166,6 +175,7 @@ class Catcher:
                         self._swallow_up = False
                         return 1
                 else:
+                    self._swallow_up = False
                     pt, r = MSLLHOOKSTRUCT.from_address(lp).pt, self.start_rect
                     if (r and r[0] <= pt.x < r[2] and r[1] <= pt.y < r[3]
                             and self._taskbar_at(pt) and self._app_ok()):
@@ -213,7 +223,7 @@ class Catcher:
         if not self.parent or k32.WaitForSingleObject(self.parent, 0) == 0 or not u32.IsWindow(self.hwnd):
             return False                                                 # the app is gone
         now = time.monotonic()
-        if now - self._hooked_at > REHOOK_S and not self.tap.down:
+        if now - self._hooked_at > REHOOK_S and not self.tap.held(k32.GetTickCount()):
             self._hook()
         pt = w.POINT()
         u32.GetCursorPos(ctypes.byref(pt))
